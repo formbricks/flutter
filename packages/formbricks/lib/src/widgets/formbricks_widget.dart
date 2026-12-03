@@ -11,7 +11,9 @@ import 'package:http/http.dart' as http;
 import '../common/appearance.dart';
 import '../common/logger.dart';
 import '../common/result.dart';
+import '../sdk_core/sdk_core_copy_store.dart';
 import '../sdk_core/sdk_core_http.dart';
+import '../sdk_core/sdk_core_loader.dart';
 import '../sdk_core/sdk_core_shell.dart';
 import '../sdk_core/sdk_core_source.dart';
 import '../sdk_core/webview_sdk_core_engine.dart';
@@ -25,7 +27,11 @@ import 'webview_navigation.dart';
 /// in one that runs a fake engine.
 @visibleForTesting
 SdkCoreShell sdkCoreShell = SdkCoreShell(
-  loadSource: loadBundledSdkCore,
+  loader: SdkCoreLoader(
+    store: SdkCoreCopyStore(sdkCoreCopyRoot()),
+    client: http.Client(),
+    loadBundled: loadBundledSdkCore,
+  ),
   makeEngine: WebViewSdkCoreEngine.new,
   httpClient: http.Client(),
   onReady: replayEmbeddedData,
