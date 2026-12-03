@@ -118,8 +118,8 @@ class _DefaultWebViewHostState extends State<_DefaultWebViewHost> {
     //     is blocked in place.
     //   * Android file/content access explicitly disabled (platform default is
     //     `true` on API < 30).
-    //   * Cache + local storage cleared before load so nothing persists beyond
-    //     the survey lifetime.
+    //   * Nothing app-wide is cleared: `clearCache`/`clearLocalStorage` act on
+    //     every WebView in the app, not only this one (ENG-7679).
     //   * No `baseUrl`: the injected document gets an opaque origin and is not
     //     granted the workspace's first-party storage/cookies.
     // The Formbricks bridge only receives lifecycle JSON parsed by
@@ -180,8 +180,6 @@ Future<void> _hardenAndLoad(
       await platform.setAllowFileAccess(false);
       await platform.setAllowContentAccess(false);
     }
-    await controller.clearCache();
-    await controller.clearLocalStorage();
     await controller.loadHtmlString(html);
   } catch (e, stackTrace) {
     Logger.error('Failed to initialize survey WebView: $e\n$stackTrace');

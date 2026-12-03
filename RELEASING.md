@@ -24,8 +24,8 @@ release, are in the
 4. Check that the workflow's `Verify on pub.dev` job passed.
 
 Do not bump the version in a PR. `packages/formbricks/pubspec.yaml` on `main`
-holds the `0.0.0-dev` placeholder; the workflow writes the version from the tag
-into its own checkout only.
+and `lib/src/sdk_version.dart` hold the `0.0.0-dev` placeholder; the workflow
+writes the version from the tag into its own checkout only.
 
 ## What the workflow does
 
@@ -33,7 +33,8 @@ The workflow runs build, publish, then verify. It does not re-run CI. Every
 job checks out the tag, so the scripts come from the tag, not from `main`.
 
 1. `build` checks that the tag is a semver version, writes it into the
-   pubspec, and checks that the GitHub release's **Set as a pre-release** box
+   pubspec and into `lib/src/sdk_version.dart` (the version SDK Core is
+   told), and checks that the GitHub release's **Set as a pre-release** box
    matches the tag. It fails when the tag has no GitHub release.
 2. `build` asks the pub.dev API whether the version exists. If it does, the
    workflow skips to verify. `publish` asks again before it publishes, so

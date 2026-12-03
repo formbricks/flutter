@@ -2,27 +2,44 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../common/appearance.dart';
-import '../common/command_queue.dart';
-import '../common/config.dart';
 import '../common/logger.dart';
 import '../common/result.dart';
-import '../common/setup.dart' as setup_internal;
-import '../survey/action.dart' as action;
+import '../sdk_core/sdk_core_http.dart';
+import '../sdk_core/sdk_core_shell.dart';
+import '../sdk_core/sdk_core_source.dart';
+import '../sdk_core/webview_sdk_core_engine.dart';
 import '../survey/embedded_data.dart';
-import '../survey/survey_store.dart';
 import '../types/errors.dart';
-import '../types/survey.dart';
-import '../user/attribute.dart' as attribute;
-import '../user/user.dart' as user;
 import 'default_webview_host.dart';
 import 'survey_webview.dart';
 import 'webview_navigation.dart';
+
+/// The shell every `Formbricks` method goes through. One per app; tests swap
+/// in one that runs a fake engine.
+@visibleForTesting
+SdkCoreShell sdkCoreShell = SdkCoreShell(
+  loadSource: loadBundledSdkCore,
+  makeEngine: WebViewSdkCoreEngine.new,
+  httpClient: http.Client(),
+  onReady: replayEmbeddedData,
+);
+
+/// SDK Core keeps Embedded Data in memory only, so a copy started on a remount
+/// gets the bag back first. The shell mirrors it for that alone.
+@visibleForTesting
+List<(String, Map<String, Object?>)> replayEmbeddedData() {
+  final bag = EmbeddedDataStore.instance.snapshot();
+  return [
+    if (bag.isNotEmpty) ('setEmbeddedData', {'data': bag}),
+  ];
+}
 
 /// The type of the "no argument" marker for [Formbricks.clearEmbeddedData].
 ///
@@ -43,10 +60,11 @@ const Object _clearWholeBag = _ClearWholeBag();
 /// The Formbricks SDK facade and drop-in host widget.
 ///
 /// Place `Formbricks(appUrl: ..., workspaceId: ...)` in your widget tree: it
-/// initializes the SDK on mount (idempotent) and renders any active survey in a
-/// modal WebView route. The imperative API (`setup`, `track`) lives as static
-/// methods that route through a hidden command queue so calls run in strict
-/// submission order.
+/// runs SDK Core, the shared targeting code, in a 0×0 WebView while it is
+/// mounted, sets the SDK up on mount (idempotent) and renders any survey SDK
+/// Core shows in a modal WebView route. The static methods hand their calls to
+/// SDK Core in order; calls made before it is running, `setup()` included,
+/// wait until the widget mounts.
 class Formbricks extends StatefulWidget {
   /// Creates the host widget for [appUrl] / [workspaceId].
   const Formbricks({
@@ -80,46 +98,56 @@ class Formbricks extends StatefulWidget {
   /// External-URL launcher override.
   final LaunchUrlFn? launch;
 
-  /// HTTP client override for `setup`.
+  /// HTTP client override for SDK Core's requests.
   final http.Client? httpClient;
 
-  /// Whether the expiry ticker is started by `setup`.
+  /// No effect any more: SDK Core runs its own timers. Kept so existing calls
+  /// compile.
   final bool startTicker;
-
-  static final CommandQueue _queue = CommandQueue(
-    isSetup: () => setup_internal.isSetup,
-  );
 
   /// Initializes the SDK against [appUrl] / [workspaceId].
   ///
   /// Completes with `Ok` on success or `Err(MissingFieldError)` for invalid
-  /// input. Throws [FormbricksSetupError] if the *first* setup attempt fails on
-  /// the network (the SDK then enters a 10-minute error cooldown). Runs with
-  /// `checkSetup: false` because it is what flips the SDK into the set-up state.
+  /// input. Throws [FormbricksSetupError] if setup fails on the network or is
+  /// refused (a failed first setup puts the SDK in a 10-minute error state).
+  /// Waits for a mounted [Formbricks] widget, which runs SDK Core.
   static Future<Result<void, FormbricksError>> setup({
     required String appUrl,
     required String workspaceId,
     LogLevel? logLevel,
     @visibleForTesting http.Client? httpClient,
     @visibleForTesting bool startTicker = true,
-  }) {
-    return _queue.add<Result<void, FormbricksError>>(
-      () => setup_internal.setup(
-        appUrl: appUrl,
-        workspaceId: workspaceId,
-        logLevel: logLevel,
-        httpClient: httpClient,
-        startTicker: startTicker,
-      ),
-      checkSetup: false,
+  }) async {
+    Logger.configure(
+      level: logLevel ?? (kDebugMode ? LogLevel.debug : LogLevel.error),
     );
+    if (workspaceId.isEmpty) {
+      return Result.err(MissingFieldError('workspaceId'));
+    }
+    if (appUrl.isEmpty) return Result.err(MissingFieldError('appUrl'));
+    if (originOf(appUrl) == null) {
+      return Result.err(
+        MissingFieldError(
+          'appUrl',
+          message: 'appUrl must be a valid http(s) URL',
+        ),
+      );
+    }
+    final shell = sdkCoreShell;
+    if (httpClient != null) shell.httpClient = httpClient;
+    final normalizedAppUrl = appUrl.replaceAll(RegExp(r'/+$'), '');
+    shell.appUrl = normalizedAppUrl;
+    return _send('setup', {
+      'appUrl': normalizedAppUrl,
+      'workspaceId': workspaceId,
+    });
   }
 
   /// Sets how surveys render: [FormbricksAppearance.light] (default),
   /// [FormbricksAppearance.dark], or [FormbricksAppearance.system] to follow the
   /// app's own theme (its `Theme` / `ThemeMode`), not the phone's.
   ///
-  /// Synchronous and not routed through the command queue, so it works before
+  /// Synchronous and kept in the SDK, not in SDK Core, so it works before
   /// `setup` completes. An open survey switches in place and keeps its answers.
   /// Kept across [logout], forgotten when the app restarts, and never sent to the
   /// server. A string (`'dark'`) is accepted too; an unknown value is logged and
@@ -132,67 +160,65 @@ class Formbricks extends StatefulWidget {
     AppearanceState.instance.set(appearance);
   }
 
-  /// Tracks a code action through the command queue (`checkSetup: true`).
+  /// Tracks a code action. Throws [NotSetupError] before setup.
   ///
-  /// Returns `Ok` when the action matched (or matched nothing), an
-  /// `Err(InvalidCodeError)` for an unknown code, or an `Err(NetworkError)` when
-  /// offline. A matching survey is marked for display and rendered by any
-  /// mounted [Formbricks] widget.
-  static Future<Result<void, FormbricksError>> track(String name) {
-    return _queue.add<Result<void, FormbricksError>>(
-      () => action.track(name),
-      checkSetup: true,
-    );
-  }
+  /// Returns `Ok` when the action matched (or matched nothing) or an
+  /// `Err(InvalidCodeError)` for an unknown code. A matching survey is shown
+  /// by the mounted [Formbricks] widget.
+  static Future<Result<void, FormbricksError>> track(String name) =>
+      _send('track', {'code': name});
 
-  /// Identifies the current contact as [userId] (`checkSetup: true`).
+  /// Identifies the current contact as [userId]. Throws [NotSetupError]
+  /// before setup.
   ///
   /// Idempotent for the already-set value; switching to a different id resets
-  /// the prior user state first. The backend sync runs from the debounced
-  /// update queue, so this resolves before the network call completes.
-  static Future<Result<void, FormbricksError>> setUserId(String userId) {
-    return _queue.add<Result<void, FormbricksError>>(
-      () => user.setUserId(userId),
-      checkSetup: true,
-    );
+  /// the prior user state, Embedded Data included, first.
+  static Future<Result<void, FormbricksError>> setUserId(String userId) async {
+    // SDK Core clears Embedded Data when the user changes, and so must the
+    // shell's copy.
+    final current = _savedUserId(await sdkCoreShell.storage.read());
+    if (current != null && current != userId) {
+      EmbeddedDataStore.instance.clear();
+    }
+    return _send('setUserId', {'userId': userId});
   }
 
-  /// Sets a single contact attribute [key] = [value] (`checkSetup: true`).
+  /// Sets a single contact attribute [key] = [value]. Throws
+  /// [NotSetupError] before setup.
   ///
   /// [value] may be a `String`, `num`, or `DateTime` (dates serialize to
-  /// ISO-8601). Requires a userId to have been set; otherwise the queued update
-  /// is dropped with an error logged.
+  /// ISO-8601); anything else is `Err(UnsupportedAttributeValueError)`.
   static Future<Result<void, FormbricksError>> setAttribute(
     String key,
     Object value,
-  ) {
-    return _queue.add<Result<void, FormbricksError>>(
-      () => attribute.setAttributes({key: value}),
-      checkSetup: true,
-    );
-  }
+  ) => setAttributes({key: value});
 
-  /// Sets multiple contact [attributes] at once (`checkSetup: true`).
-  ///
-  /// Values may be `String`, `num`, or `DateTime`. See [setAttribute].
+  /// Sets multiple contact [attributes] at once. See [setAttribute].
   static Future<Result<void, FormbricksError>> setAttributes(
     Map<String, Object> attributes,
-  ) {
-    return _queue.add<Result<void, FormbricksError>>(
-      () => attribute.setAttributes(attributes),
-      checkSetup: true,
-    );
+  ) async {
+    final values = <String, Object>{};
+    for (final MapEntry(:key, :value) in attributes.entries) {
+      if (value is DateTime) {
+        values[key] = value.toUtc().toIso8601String();
+      } else if (value is String || value is num) {
+        values[key] = value;
+      } else {
+        final error = UnsupportedAttributeValueError(
+          key,
+          value.runtimeType.toString(),
+        );
+        Logger.error(error.message);
+        return Result.err(error);
+      }
+    }
+    return _send('setAttributes', {'attributes': values});
   }
 
-  /// Sets the contact's preferred [language] (`checkSetup: true`).
-  ///
-  /// With no userId set, this updates only the local config (no network call).
-  static Future<Result<void, FormbricksError>> setLanguage(String language) {
-    return _queue.add<Result<void, FormbricksError>>(
-      () => attribute.setLanguage(language),
-      checkSetup: true,
-    );
-  }
+  /// Sets the contact's preferred [language]. Throws [NotSetupError] before
+  /// setup.
+  static Future<Result<void, FormbricksError>> setLanguage(String language) =>
+      _send('setLanguage', {'language': language});
 
   /// Attaches Embedded Data to future responses without tying it to a trigger.
   ///
@@ -201,11 +227,10 @@ class Formbricks extends StatefulWidget {
   /// fields; anything else is dropped and logged by the survey renderer, never
   /// fatal. Values must be a `String`, `num`, `bool` or `DateTime`.
   ///
-  /// Deliberately synchronous and **not** routed through the command queue,
-  /// unlike the methods above: a host that pushes context at launch must not
-  /// have that value silently dropped because `setup` had not finished. The bag
-  /// is pure memory — nothing here needs the SDK to be running, and calling it
-  /// on every screen change is free.
+  /// Deliberately synchronous and callable before `setup`, unlike the methods
+  /// above: a host that pushes context at launch must not have that value
+  /// silently dropped because `setup` had not finished. The bag is pure
+  /// memory, and calling it on every screen change is free.
   ///
   /// The bag is snapshotted when a survey is displayed and frozen for its
   /// lifetime, so a value set while a survey is on screen reaches the *next*
@@ -217,7 +242,10 @@ class Formbricks extends StatefulWidget {
   /// Formbricks.setEmbeddedData({'screen': null}); // removes the key
   /// ```
   static void setEmbeddedData(Map<String, Object?> data) {
-    EmbeddedDataStore.instance.set(data);
+    final accepted = EmbeddedDataStore.instance.set(data);
+    if (accepted.isNotEmpty) {
+      _sendIfRunning('setEmbeddedData', {'data': accepted});
+    }
   }
 
   /// Removes one Embedded Data key, or the whole bag when called with no
@@ -242,6 +270,7 @@ class Formbricks extends StatefulWidget {
   static void clearEmbeddedData([Object? key = _clearWholeBag]) {
     if (identical(key, _clearWholeBag)) {
       EmbeddedDataStore.instance.clear();
+      _sendIfRunning('clearEmbeddedData', {});
       return;
     }
     if (key is! String) {
@@ -252,29 +281,37 @@ class Formbricks extends StatefulWidget {
       return;
     }
     EmbeddedDataStore.instance.remove(key);
+    _sendIfRunning('clearEmbeddedData', {'key': key});
   }
 
-  /// Logs the current user out, resetting user state to anonymous
-  /// (`checkSetup: true`).
+  /// Logs the current user out, resetting user state to anonymous and
+  /// clearing Embedded Data. Throws [NotSetupError] before setup.
   static Future<Result<void, FormbricksError>> logout() {
-    return _queue.add<Result<void, FormbricksError>>(
-      () => user.logout(),
-      checkSetup: true,
-    );
+    EmbeddedDataStore.instance.clear();
+    return _send('logout');
   }
 
   /// Returns the raw JSON the SDK has persisted in `SharedPreferences` (under
   /// the `formbricks-flutter` key), or `null` if nothing is stored yet.
-  static Future<String?> debugStoredConfig() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(FormbricksConfig.storageKey);
+  static Future<String?> debugStoredConfig() => sdkCoreShell.storage.read();
+
+  /// Clears the persisted config (the `formbricks-flutter` key). Debug helper —
+  /// the SDK stays "set up" for this process, so the next workspace/user sync
+  /// will repopulate storage.
+  static Future<void> debugClearStoredConfig() => sdkCoreShell.storage.remove();
+
+  // Embedded Data commands go to a running SDK Core only: a new one gets the
+  // whole bag on `ready`.
+  static void _sendIfRunning(String name, Map<String, Object?> args) {
+    if (sdkCoreShell.state == SdkCoreState.ready) {
+      unawaited(sdkCoreShell.call(name, args));
+    }
   }
 
-  /// Clears the persisted config (the `formbricks-flutter` key) and the
-  /// in-memory copy. Debug helper — the SDK stays "set up" for this process, so
-  /// the next workspace/user sync will repopulate storage.
-  static Future<void> debugClearStoredConfig() =>
-      FormbricksConfig.instance.reset();
+  static Future<Result<void, FormbricksError>> _send(
+    String name, [
+    Map<String, Object?> args = const {},
+  ]) async => _result(name, await sdkCoreShell.call(name, args));
 
   @override
   State<Formbricks> createState() => _FormbricksState();
@@ -288,6 +325,13 @@ class _FormbricksState extends State<Formbricks> {
     final appearance = widget.appearance;
     if (appearance != null) AppearanceState.instance.set(appearance);
     unawaited(_setup());
+    sdkCoreShell.mount(this);
+  }
+
+  @override
+  void dispose() {
+    sdkCoreShell.unmount(this);
+    super.dispose();
   }
 
   Future<void> _setup() async {
@@ -297,35 +341,98 @@ class _FormbricksState extends State<Formbricks> {
         workspaceId: widget.workspaceId,
         logLevel: widget.logLevel,
         httpClient: widget.httpClient,
-        startTicker: widget.startTicker,
       );
+      // Unmounted before SDK Core answered: the next mount sets up again.
+      if (!mounted) return;
       if (result case Err(:final error)) {
         Logger.error(
           'Initialization failed: ${error.code.wire}: ${error.message}',
         );
       }
     } on FormbricksError catch (error) {
+      if (!mounted) return;
       Logger.error(
         'Initialization failed: ${error.code.wire}: ${error.message}',
       );
-    } catch (e, stackTrace) {
-      Logger.error('Initialization failed: $e\n$stackTrace');
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<TSurvey?>(
-      valueListenable: SurveyStore.instance.listenable,
-      builder: (context, survey, _) => survey == null
-          ? const SizedBox.shrink()
-          : SurveyWebView(
-              // A different survey id forces a fresh State and route teardown.
-              key: ValueKey<String>(survey.id),
-              survey: survey,
-              webViewHostBuilder: widget.webViewHostBuilder,
-              launch: widget.launch,
-            ),
+    final shell = sdkCoreShell;
+    return ListenableBuilder(
+      listenable: Listenable.merge([shell.engine, shell.survey]),
+      builder: (context, _) {
+        final engine = shell.engine.value;
+        final show = shell.survey.value;
+        if (!identical(shell.host, this)) return const SizedBox.shrink();
+        return Stack(
+          children: [
+            ?engine?.view,
+            if (show != null)
+              SurveyWebView(
+                // A different show forces a fresh State and route teardown.
+                key: ValueKey<String>(show.id),
+                show: show,
+                onEvent: (type, {responseId, reason}) => shell.reportSurvey(
+                  show,
+                  type,
+                  responseId: responseId,
+                  reason: reason,
+                ),
+                webViewHostBuilder: widget.webViewHostBuilder,
+                launch: widget.launch,
+              ),
+          ],
+        );
+      },
     );
+  }
+}
+
+/// SDK Core's answer as the result the method always returned. No new error
+/// type or case: [FormbricksError] is sealed and public.
+Result<void, FormbricksError> _result(String command, SdkCoreAnswer answer) {
+  final message = answer.message;
+  final isSetup = command == 'setup';
+  switch (answer.code) {
+    case null:
+      return const Result.ok(null);
+    // Before setup, the queue-based SDK threw rather than returned this.
+    case 'not_setup' || SdkCoreAnswer.dropped:
+      if (isSetup) return Result.err(NotSetupError(message));
+      throw NotSetupError(message);
+    case 'network_error' || 'forbidden' when isSetup:
+      throw FormbricksSetupError(
+        code: answer.code == 'forbidden'
+            ? FormbricksErrorCode.forbidden
+            : FormbricksErrorCode.networkError,
+      );
+    case 'invalid_input' when command == 'track':
+      return Result.err(InvalidCodeError(message));
+    case 'invalid_input':
+      return Result.err(MissingFieldError(command, message: message));
+    case 'network_error':
+      return Result.err(NetworkError(message: message, status: 0));
+    case 'forbidden':
+      return Result.err(NetworkError(message: message, status: 403));
+    // `unsupported`, or a code a newer SDK Core added.
+    case final String code:
+      return Result.err(
+        InternalError(operation: command, cause: code, message: message),
+      );
+  }
+}
+
+/// The user id in SDK Core's saved string (spec section 4's storage shape).
+String? _savedUserId(String? saved) {
+  try {
+    final user = (jsonDecode(saved ?? '{}') as Map)['user'];
+    final id = user is Map && user['data'] is Map
+        ? (user['data'] as Map)['userId']
+        : null;
+    return id is String ? id : null;
+  } catch (_) {
+    return null;
   }
 }

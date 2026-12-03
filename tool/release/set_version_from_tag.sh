@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Usage: set_version_from_tag.sh <tag> <pubspec.yaml>
+# Usage: set_version_from_tag.sh <tag> <pubspec.yaml> [<sdk_version.dart>]
 #
 # Checks that <tag> is a plain SemVer 2.0.0 version (https://semver.org), for
 # example 1.4.0 or 1.4.0-rc.1, and writes it as the `version:` of <pubspec.yaml>.
-# pub.dev treats a version with a -suffix as a prerelease.
+# pub.dev treats a version with a -suffix as a prerelease. With a Dart file, it
+# also writes the tag into its `const String sdkVersion = '...';` line: the SDK
+# reports that version to SDK Core, so it must never lag the release.
 #
 # The release workflow runs this in its checkout only. On main the pubspec keeps
 # the 0.0.0-dev placeholder; the tag is the single source of the version.
@@ -15,6 +17,7 @@ set -euo pipefail
 
 tag="${1:-}"
 pubspec="${2:-}"
+version_file="${3:-}"
 
 # The SemVer 2.0.0 grammar, written as a POSIX extended regex.
 num='(0|[1-9][0-9]*)'
@@ -36,6 +39,11 @@ if ! grep -q '^version: ' "$pubspec"; then
   exit 1
 fi
 
+if [[ -n $version_file ]] && ! grep -q "^const String sdkVersion = '.*';$" "$version_file" 2>/dev/null; then
+  echo "::error::'$version_file' has no \`const String sdkVersion = '...';\` line." >&2
+  exit 1
+fi
+
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
 awk -v version="$tag" '
@@ -43,5 +51,13 @@ awk -v version="$tag" '
   { print }
 ' "$pubspec" > "$tmp"
 cat "$tmp" > "$pubspec"
-
 echo "Set $pubspec version to $tag."
+
+if [[ -n $version_file ]]; then
+  awk -v version="$tag" -v q="'" '
+    /^const String sdkVersion = / { print "const String sdkVersion = " q version q ";"; next }
+    { print }
+  ' "$version_file" > "$tmp"
+  cat "$tmp" > "$version_file"
+  echo "Set $version_file sdkVersion to $tag."
+fi

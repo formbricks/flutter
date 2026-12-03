@@ -9,7 +9,10 @@ library;
 
 import '../common/logger.dart';
 
-/// Holds the host-supplied Embedded Data for this process.
+/// The shell's copy of the Embedded Data bag SDK Core holds. SDK Core keeps
+/// the bag in memory and loses it when the `Formbricks` widget unmounts, so
+/// this copy is replayed to each new SDK Core. The rules below are SDK Core's
+/// too.
 ///
 /// Lifetime rules, all deliberate:
 ///
@@ -17,9 +20,9 @@ import '../common/logger.dart';
 ///   persisting this bag would blur the Embedded Data ↔ contact-attribute
 ///   boundary and create a stale-data / PII-at-rest surface. A cold app start
 ///   begins empty; the host re-pushes.
-/// * **Snapshot at display, then frozen.** `SurveyWebView` copies the bag into
-///   the survey's render options when the survey is shown, so a later
-///   `setEmbeddedData` affects the next response, never the one on screen.
+/// * **Snapshot at display, then frozen.** SDK Core copies the bag into the
+///   survey's props when the survey is shown, so a later `setEmbeddedData`
+///   affects the next response, never the one on screen.
 /// * **No filtering here.** The SDK is a dumb pipe: the survey renderer applies
 ///   the ingest contract — allow-list, coercion, `locked`, size caps — and logs
 ///   what it refuses, and the server re-runs all of it on ingest. Filtering here
@@ -50,17 +53,21 @@ class EmbeddedDataStore {
   /// the ingest contract can store. Anything else is logged and skipped rather
   /// than thrown: a host mistake must never cost a response. A non-finite `num`
   /// is refused for the same reason, and a sharper one — `jsonEncode` throws on
-  /// `NaN`/`Infinity`, and the payload it would refuse is the whole survey's
-  /// render options, so one bad value would cost the survey, not the field.
-  void set(Map<String, Object?> values) {
+  /// `NaN`/`Infinity`, and one bad value must cost the field, not the call.
+  ///
+  /// Returns the accepted changes as SDK Core takes them: JSON values, with
+  /// `null` for a removed key.
+  Map<String, Object?> set(Map<String, Object?> values) {
     final setKeys = <String>[];
     final removedKeys = <String>[];
+    final accepted = <String, Object?>{};
 
     for (final entry in values.entries) {
       final value = entry.value;
       if (value == null) {
         _data.remove(entry.key);
         removedKeys.add(entry.key);
+        accepted[entry.key] = null;
         continue;
       }
       if (value is num && !value.isFinite) {
@@ -82,9 +89,11 @@ class EmbeddedDataStore {
       }
       _data[entry.key] = value;
       setKeys.add(entry.key);
+      accepted[entry.key] = _json(value);
     }
 
     _traceSet(setKeys, removedKeys);
+    return accepted;
   }
 
   /// A success trace, because the bag is otherwise invisible: it lives in memory
@@ -124,16 +133,13 @@ class EmbeddedDataStore {
     );
   }
 
-  /// A detached, JSON-safe copy for the display-time snapshot: mutating the bag
-  /// after a survey has rendered must not reach that survey's response.
-  ///
-  /// `DateTime` is serialized as ISO 8601, which is what the renderer's ingest
-  /// contract accepts for a `date` field. Everything else `jsonEncode` already
-  /// handles.
+  /// A detached, JSON-safe copy of the whole bag.
   Map<String, Object> snapshot() => <String, Object>{
-    for (final entry in _data.entries)
-      entry.key: entry.value is DateTime
-          ? (entry.value as DateTime).toUtc().toIso8601String()
-          : entry.value,
+    for (final entry in _data.entries) entry.key: _json(entry.value),
   };
+
+  /// `DateTime` as ISO 8601, which the renderer's ingest contract accepts for
+  /// a `date` field. Everything else `jsonEncode` already handles.
+  static Object _json(Object value) =>
+      value is DateTime ? value.toUtc().toIso8601String() : value;
 }

@@ -3,8 +3,9 @@
 ## Project Structure & Module Organization
 
 - This repository is a Dart pub workspace (root `pubspec.yaml`) managed with Melos, with one shared `pubspec.lock`. The Flutter version is pinned in `.fvmrc` and used through FVM.
-- The published SDK, the `formbricks` package on pub.dev, lives in `packages/formbricks`. Its public entry point is `lib/formbricks.dart`; the implementation lives in `lib/src` (`common`, `survey`, `types`, `user`, `widgets`), and tests mirror that layout under `test/`.
-- The demo app lives in `apps/playground` and exercises the SDK on an iOS simulator or Android emulator. Its Patrol golden journey lives in `apps/playground/patrol_test`.
+- The published SDK, the `formbricks` package on pub.dev, lives in `packages/formbricks`. Its public entry point is `lib/formbricks.dart`; the implementation lives in `lib/src` (`common`, `sdk_core`, `survey`, `types`, `widgets`), and tests mirror that layout under `test/`. `lib/src/sdk_core` is the shell that runs SDK Core, the targeting code shared by every Formbricks mobile SDK, in a 0×0 WebView inside the `Formbricks` widget.
+- The bundled SDK Core lives in `packages/formbricks/assets/sdk_core` (`mobile.umd.cjs` and its `mobile-build.json`). Replace it only with `tool/sdk_core/update_bundled_sdk_core.sh`; `make script-tests` fails when the file doesn't match its recorded SHA-256.
+- The demo app lives in `apps/playground` and exercises the SDK on an iOS simulator or Android emulator. Its Patrol tests live in `apps/playground/patrol_test`: the golden journey, and `sdk_core_test.dart`, which runs the monorepo's conformance script (a committed copy in `patrol_test/assets`) and the bundled copy in the real WebView without a server.
 - `e2e/` holds the E2E harness: `e2e/server` (a published Formbricks server in Docker), `e2e/tunnel` (exposes it to the macOS iOS runners) and `e2e/flutter` (runs the journey).
 - `.github/scripts` and `tool/` hold the release, PR Check Summary and run scripts, with their `*_test.sh` tests.
 - Generated output such as `build/`, `.dart_tool/`, `coverage/` and `test-results/` should not be edited by hand.
@@ -29,7 +30,7 @@ Run commands from the repo root. The `Makefile` wraps everything and uses `fvm` 
 - CI runs every check in `.github/workflows/ci.yml`; `PR Check Summary` is the one required check.
 - Format with `dart format`; Markdown is formatted with Prettier.
 - Keep public exports in `packages/formbricks/lib/formbricks.dart`.
-- Tests follow the source name, for example `lib/src/common/filter_surveys.dart` → `test/common/filter_surveys_test.dart`.
+- Tests follow the source name, for example `lib/src/sdk_core/sdk_core_shell.dart` → `test/sdk_core/sdk_core_shell_test.dart`.
 
 ## Commit & Pull Request Guidelines
 

@@ -135,32 +135,4 @@ void main() {
       "window.formbricksSurveys?.setAppearance?.('dark');",
     );
   });
-
-  group('buildCustomCss', () {
-    test('sends no key when neither scope has CSS', () {
-      expect(buildCustomCss(null, null), isNull);
-      expect(buildCustomCss(<String, dynamic>{}, {'light': ''}), isNull);
-    });
-
-    test('forwards workspace and survey CSS untouched', () {
-      expect(
-        buildCustomCss(
-          {'light': '.a{color:red}', 'dark': '.a{color:blue}'},
-          {'dark': '.b{margin:0}'},
-        ),
-        {
-          'workspace': {'light': '.a{color:red}', 'dark': '.a{color:blue}'},
-          'survey': {'dark': '.b{margin:0}'},
-        },
-      );
-    });
-
-    test('omits an empty scope and null fields instead of sending null', () {
-      final result = buildCustomCss({'light': '.a{}', 'dark': null}, null);
-      expect(result, {
-        'workspace': {'light': '.a{}'},
-      });
-      expect(result!.containsKey('survey'), isFalse);
-    });
-  });
 }

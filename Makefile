@@ -22,10 +22,10 @@ endif
 
 MELOS := $(DART) run melos
 
-# The repo's own shell scripts (release, PR Check Summary, E2E harness) and
-# their tests.
+# The repo's own shell scripts (release, bundled SDK Core, PR Check Summary,
+# E2E harness) and their tests.
 SHELL_SCRIPTS = $(shell find .github/scripts tool e2e -name '*.sh' -not -path '*/.state/*' | sort)
-SCRIPT_TESTS = $(sort $(wildcard .github/scripts/*_test.sh tool/release/*_test.sh e2e/*/test/*.sh))
+SCRIPT_TESTS = $(sort $(wildcard .github/scripts/*_test.sh tool/release/*_test.sh tool/sdk_core/*_test.sh e2e/*/test/*.sh))
 
 .PHONY: help deps deps-lockfile get doctor analyze analyze-ci lint format format-docs format-docs-check format-check check
 .PHONY: shellcheck script-tests

@@ -18,12 +18,11 @@ vulnerabilities, how, and what to do with a finding.
 ### SDK runtime (what consumers get)
 
 `packages/formbricks/pubspec.yaml` depends on `http`, `shared_preferences`,
-`clock`, `webview_flutter`, `webview_flutter_android`, `url_launcher` and
-`connectivity_plus`. Everything resolves through the single workspace lockfile
+`clock`, `webview_flutter`, `webview_flutter_android` and `url_launcher`. Everything resolves through the single workspace lockfile
 `pubspec.lock`, which GitHub's dependency graph parses automatically.
 
-Four of those plugins ship Android code with their own Maven dependencies
-(`connectivity_plus`, `shared_preferences_android`, `url_launcher_android`,
+Three of those plugins ship Android code with their own Maven dependencies
+(`shared_preferences_android`, `url_launcher_android`,
 `webview_flutter_android`: AndroidX libraries such as `androidx.webkit`,
 `androidx.core`, `androidx.datastore`). An app that uses the SDK resolves these
 in its own Gradle build, together with its other dependencies, so its final

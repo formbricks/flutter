@@ -12,98 +12,30 @@ library;
 import 'dart:convert';
 
 import '../common/survey_script_url.dart';
-import '../types/survey.dart';
 
-/// Inputs for [buildSurveyHtml], resolved by the widget from config + survey.
-class SurveyHtmlOptions {
-  /// Creates render options.
-  const SurveyHtmlOptions({
-    required this.survey,
-    required this.appUrl,
-    required this.workspaceId,
-    required this.isBrandingEnabled,
-    required this.languageCode,
-    this.styling,
-    this.contactId,
-    this.placement,
-    this.clickOutside,
-    this.overlay,
-    this.hiddenFieldsRecord = const <String, Object>{},
-    this.appearance = 'light',
-    this.customCss,
-  });
+/// The renderer's options: SDK Core's `survey.show` [props], passed through,
+/// plus what this shell adds. A shell may add fields, never change one, except
+/// `appearance`: the renderer takes only `light` or `dark`, so the shell
+/// resolves it, `system` against the app's own theme.
+Map<String, Object?> rendererOptions(
+  Map<String, Object?> props, {
+  required String appearance,
+}) => {...props, 'appearance': appearance, 'isWebEnvironment': false};
 
-  /// The survey to render.
-  final TSurvey survey;
-
-  /// The workspace app URL.
-  final String appUrl;
-
-  /// The workspace id.
-  final String workspaceId;
-
-  /// Whether in-app survey branding is shown.
-  final bool isBrandingEnabled;
-
-  /// The resolved language code (`'default'` or a specific code).
-  final String languageCode;
-
-  /// The resolved styling map, or null to omit the key.
-  final Map<String, dynamic>? styling;
-
-  /// The contact id, when known.
-  final String? contactId;
-
-  /// Survey placement, when set.
-  final String? placement;
-
-  /// Whether tapping outside closes the survey, when set.
-  final bool? clickOutside;
-
-  /// Overlay mode, when set.
-  final String? overlay;
-
-  /// The Embedded Data bag, snapshotted when the survey is displayed and frozen
-  /// for its life. Passed raw and unfiltered: the ingest contract (allow-list,
-  /// coercion, `locked`, size caps) lives in the renderer, so all four mobile
-  /// SDKs inherit the same rules without each shipping a copy, and the server
-  /// re-runs all of it on ingest.
-  final Map<String, Object> hiddenFieldsRecord;
-
-  /// What the survey opens with: `'light'` or `'dark'`. It is part of the page,
-  /// so a later change goes through `runJavaScript` instead of loading again,
-  /// which would lose the respondent's answers.
-  final String appearance;
-
-  /// The compiled `{workspace?, survey?}` custom CSS, or null to omit the key.
-  final Map<String, Map<String, String>>? customCss;
-
-  /// The `renderSurvey` options object.
-  Map<String, dynamic> toRenderOptions() => {
-    'workspaceId': workspaceId,
-    if (contactId != null) 'contactId': contactId,
-    'survey': survey.toJson(),
-    'isBrandingEnabled': isBrandingEnabled,
-    if (styling != null) 'styling': styling,
-    'languageCode': languageCode,
-    if (placement != null) 'placement': placement,
-    'appUrl': appUrl,
-    if (clickOutside != null) 'clickOutside': clickOutside,
-    if (overlay != null) 'overlay': overlay,
-    'isWebEnvironment': false,
-    'hiddenFieldsRecord': hiddenFieldsRecord,
-    'appearance': appearance,
-    if (customCss != null) 'customCss': customCss,
-  };
-}
-
-/// Builds the full HTML document that loads `surveys.umd.cjs` and renders the
-/// survey. Returns an empty doc when the script URL can't be resolved.
-String buildSurveyHtml(SurveyHtmlOptions options) {
-  final scriptUrl = getSurveyScriptUrl(options.appUrl);
+/// Builds the full HTML document that loads `surveys.umd.cjs` from the props'
+/// `appUrl` and renders the survey. Returns an empty doc when the script URL
+/// can't be resolved.
+String buildSurveyHtml(
+  Map<String, Object?> props, {
+  required String appearance,
+}) {
+  final appUrl = props['appUrl'];
+  final scriptUrl = getSurveyScriptUrl(appUrl is String ? appUrl : null);
   if (scriptUrl == null) return _emptyHtml;
 
-  final optionsJson = scriptSafeJson(jsonEncode(options.toRenderOptions()));
+  final optionsJson = scriptSafeJson(
+    jsonEncode(rendererOptions(props, appearance: appearance)),
+  );
   final scriptUrlJson = scriptSafeJson(jsonEncode(scriptUrl));
 
   return '''
@@ -151,15 +83,16 @@ String buildSurveyHtml(SurveyHtmlOptions options) {
         postFormbricksMessage({ onDisplayCreated: true });
       };
 
-      function onResponseCreated() {
-        postFormbricksMessage({ onResponseCreated: true });
+      // Newer renderers pass the server's response id; older ones pass none.
+      function onResponseCreated(responseId) {
+        postFormbricksMessage({ onResponseCreated: true, responseId: typeof responseId === 'string' ? responseId : undefined });
       };
 
       // Fires once the finished response has been accepted by the backend — the
       // runtime gates this on isResponseSendingFinished, and passing
       // getSetIsResponseSendingFinished below flips that initial state to false.
-      function onFinished() {
-        postFormbricksMessage({ onFinished: true });
+      function onFinished(responseId) {
+        postFormbricksMessage({ onFinished: true, responseId: typeof responseId === 'string' ? responseId : undefined });
       };
 
       function getSetIsResponseSendingFinished() { /* noop */ };

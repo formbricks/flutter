@@ -95,6 +95,26 @@ if out="$(bash "$script" "1.4.0" "$work/missing.yaml" 2>&1)"; then
   fail "expected a missing pubspec to be rejected, got: $out"
 fi
 
+# With a Dart version file, the tag lands in its sdkVersion line too.
+new_pubspec
+printf "/// Doc.\nconst String sdkVersion = '0.0.0-dev';\n" > "$work/sdk_version.dart"
+if ! out="$(bash "$script" "1.4.0-rc.1" "$work/pubspec.yaml" "$work/sdk_version.dart" 2>&1)"; then
+  fail "expected the version file to be written, got: $out"
+fi
+if [[ "$(cat "$work/sdk_version.dart")" != $'/// Doc.\nconst String sdkVersion = \'1.4.0-rc.1\';' ]]; then
+  fail "sdkVersion not set, got: $(cat "$work/sdk_version.dart")"
+fi
+
+# A version file without the line fails before the pubspec is touched.
+new_pubspec
+printf 'const String other = "x";\n' > "$work/sdk_version.dart"
+if out="$(bash "$script" "1.4.0" "$work/pubspec.yaml" "$work/sdk_version.dart" 2>&1)"; then
+  fail "expected a version file without sdkVersion to be rejected, got: $out"
+fi
+if ! grep -qx 'version: 0.0.0-dev' "$work/pubspec.yaml"; then
+  fail "a rejected version file changed the pubspec"
+fi
+
 if [[ $failures -gt 0 ]]; then
   echo "$failures failure(s)"
   exit 1
