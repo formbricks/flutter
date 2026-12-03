@@ -1,0 +1,487 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+
+import '../common/logger.dart';
+import '../sdk_version.dart';
+import 'sdk_core_engine.dart';
+import 'sdk_core_http.dart';
+import 'sdk_core_source.dart';
+import 'sdk_core_storage.dart';
+
+/// How SDK Core answered a command: [code] is null for `ok`.
+class SdkCoreAnswer {
+  /// The command finished.
+  const SdkCoreAnswer.ok() : code = null, message = '';
+
+  /// The command failed with SDK Core's error [code].
+  const SdkCoreAnswer.error(String this.code, this.message);
+
+  /// SDK Core's error code, or [dropped]; null for `ok`.
+  final String? code;
+
+  /// Why it failed.
+  final String message;
+
+  /// Not an SDK Core code: the shell dropped the call because 100 newer ones
+  /// were waiting.
+  static const String dropped = 'dropped';
+}
+
+/// A survey SDK Core asked the shell to show, with its `survey.show` props.
+class SdkCoreSurveyShow {
+  const SdkCoreSurveyShow._(this.id, this.props, this._generation);
+
+  /// A show no shell sent, for widget tests.
+  @visibleForTesting
+  const SdkCoreSurveyShow.forTest(this.id, this.props) : _generation = -1;
+
+  /// The show's id, which its `survey.closed` or `survey.failed` repeats.
+  final String id;
+
+  /// The renderer's props, passed through.
+  final Map<String, Object?> props;
+
+  final int _generation;
+}
+
+/// Where the shell is. Commands wait while it is [idle] or [loading].
+enum SdkCoreState {
+  /// No `Formbricks` widget is mounted, so SDK Core isn't running.
+  idle,
+
+  /// SDK Core is starting.
+  loading,
+
+  /// SDK Core sent `ready`.
+  ready,
+
+  /// The copy couldn't start. Commands end as `not_setup` until the next
+  /// `setup` tries again.
+  broken,
+}
+
+class _Call {
+  _Call(this.id, this.name, this.args);
+
+  final String id;
+  final String name;
+  final Map<String, Object?> args;
+  final Completer<SdkCoreAnswer> answer = Completer<SdkCoreAnswer>();
+
+  void finish(SdkCoreAnswer result) {
+    if (!answer.isCompleted) answer.complete(result);
+  }
+}
+
+/// The Flutter shell around SDK Core (spec sections 3, 5 and 7). SDK Core
+/// runs in an engine that the mounted `Formbricks` widget hosts, and the shell
+/// does only what SDK Core asks: save a string, make an HTTP call to the app
+/// URL's origin, show a survey and write a log line. Every rule about surveys,
+/// users and the workspace lives in SDK Core.
+///
+/// Lifecycle, the same as the React Native shell's:
+/// - Each mount of the hosting widget starts SDK Core afresh from the saved
+///   string; unmounting sends `stop` and drops the engine. Commands wait for
+///   `ready`, up to 100 (the oldest is dropped with a warning), so a `setup()`
+///   made before the widget mounts waits for it.
+/// - A copy that can't start, throws during `start`, sends no `ready` within
+///   10 s or speaks another protocol is broken: one error is logged, every
+///   waiting call ends as `not_setup`, no survey shows, and the next `setup`
+///   tries again. The app never crashes.
+class SdkCoreShell {
+  /// Creates a shell. [onReady] gives the commands every new copy gets first,
+  /// before the waiting ones: what SDK Core keeps only in memory.
+  SdkCoreShell({
+    required this.loadSource,
+    required this.makeEngine,
+    required this.httpClient,
+    SdkCoreStorage? storage,
+    this.onReady,
+    this.timeout = const Duration(seconds: 10),
+  }) : storage = storage ?? SdkCoreStorage();
+
+  /// Picks the copy to run. The Loader (ENG-7745) goes behind this.
+  final Future<SdkCoreSource?> Function() loadSource;
+
+  /// Creates a fresh engine for each start.
+  final SdkCoreEngine Function() makeEngine;
+
+  /// Makes SDK Core's HTTP calls.
+  http.Client httpClient;
+
+  /// The saved string.
+  final SdkCoreStorage storage;
+
+  /// Commands to replay after each `ready`; their answers are ignored.
+  final List<(String, Map<String, Object?>)> Function()? onReady;
+
+  /// How long the engine gets to come up, and SDK Core then to send `ready`.
+  final Duration timeout;
+
+  /// The engine the hosting widget mounts, while one runs.
+  final ValueNotifier<SdkCoreEngine?> engine = ValueNotifier(null);
+
+  /// The survey the hosting widget shows, while one is open.
+  final ValueNotifier<SdkCoreSurveyShow?> survey = ValueNotifier(null);
+
+  /// The app URL `setup` was given: HTTP calls and the survey renderer are
+  /// allowed on its origin only.
+  String? appUrl;
+
+  SdkCoreState _state = SdkCoreState.idle;
+  final List<Object> _hosts = [];
+  SdkCoreSource? _source;
+
+  // Bumped whenever an engine starts or goes away, so a late message, HTTP
+  // answer or survey event of an earlier engine is dropped.
+  int _generation = 0;
+  Timer? _timer;
+  int _nextId = 0;
+  final Queue<_Call> _waiting = Queue<_Call>();
+  final Map<String, _Call> _inFlight = {};
+
+  /// Where the shell is.
+  SdkCoreState get state => _state;
+
+  /// The widget that hosts the engine and shows surveys: the first mounted.
+  Object? get host => _hosts.firstOrNull;
+
+  /// A `Formbricks` widget mounted. The first one starts SDK Core.
+  void mount(Object widget) {
+    _hosts.add(widget);
+    if (_hosts.length == 1) unawaited(_load());
+  }
+
+  /// A `Formbricks` widget unmounted. When it hosted the engine, SDK Core
+  /// stops, and starts again in the next mounted one, if any.
+  void unmount(Object widget) {
+    final wasHost = identical(widget, host);
+    _hosts.remove(widget);
+    if (!wasHost) return;
+    // Called from dispose: the widgets listening to [engine] and [survey]
+    // can't be rebuilt while the tree is locked.
+    scheduleMicrotask(() {
+      _stop();
+      if (host != null) unawaited(_load());
+    });
+  }
+
+  /// Sends a command and completes with SDK Core's answer once it has really
+  /// finished. A `setup` while broken starts SDK Core again.
+  Future<SdkCoreAnswer> call(
+    String name, [
+    Map<String, Object?> args = const {},
+  ]) {
+    final call = _Call('call-${++_nextId}', name, args);
+    if (name == 'setup' && _state == SdkCoreState.broken) unawaited(_load());
+    switch (_state) {
+      case SdkCoreState.broken:
+        call.finish(
+          const SdkCoreAnswer.error('not_setup', "SDK Core didn't load"),
+        );
+      case SdkCoreState.ready:
+        _send(call);
+      case SdkCoreState.idle || SdkCoreState.loading:
+        _waiting.add(call);
+        if (_waiting.length > 100) {
+          final dropped = _waiting.removeFirst();
+          Logger.warn(
+            'Dropped "${dropped.name}": 100 calls already wait for SDK Core',
+          );
+          dropped.finish(
+            const SdkCoreAnswer.error(
+              SdkCoreAnswer.dropped,
+              'Too many calls waited for SDK Core',
+            ),
+          );
+        }
+    }
+    return call.answer.future;
+  }
+
+  /// What the survey page did for [show]: `survey.displayCreated`,
+  /// `survey.responseCreated`, `survey.finished`, `survey.closed` or
+  /// `survey.failed`. Exactly one `closed` or `failed` ends a show.
+  void reportSurvey(
+    SdkCoreSurveyShow show,
+    String type, {
+    String? responseId,
+    String? reason,
+  }) {
+    if (show._generation != _generation) return;
+    final isOpen = identical(survey.value, show);
+    switch (type) {
+      case 'survey.closed' || 'survey.failed':
+        if (isOpen) _endShow(type, reason: reason);
+      // May come just after the close; SDK Core still counts it.
+      case 'survey.finished':
+        _post({'type': type, 'id': show.id, 'responseId': ?responseId});
+      default:
+        if (isOpen) {
+          _post({'type': type, 'id': show.id, 'responseId': ?responseId});
+        }
+    }
+  }
+
+  Future<void> _load() async {
+    final generation = ++_generation;
+    if (host == null) {
+      _state = SdkCoreState.idle;
+      return;
+    }
+    _state = SdkCoreState.loading;
+    final source = await loadSource();
+    if (generation != _generation) return;
+    if (source == null) {
+      return _breakDown(
+        'SDK Core could not start: the bundled copy is missing',
+      );
+    }
+    _source = source;
+    final created = makeEngine();
+    engine.value = created;
+    final name = 'SDK Core ${source.version} (${source.kind})';
+    void ifCurrent(void Function() task) {
+      if (generation == _generation &&
+          (_state == SdkCoreState.loading || _state == SdkCoreState.ready)) {
+        task();
+      }
+    }
+
+    _arm(generation, 'The engine did not start');
+    created.start(
+      source.code,
+      SdkCoreEngineListener(
+        // The ready timer starts only now, so a slow engine never counts
+        // against the copy. The Loader's crash-guard note goes here too.
+        onCodeWillRun: () => ifCurrent(
+          () => _arm(generation, '$name sent no ready', stopFirst: true),
+        ),
+        onStarted: () => ifCurrent(() async {
+          final saved = await storage.read();
+          if (generation == _generation && _state == SdkCoreState.loading) {
+            _post(_startMessage(saved));
+          }
+        }),
+        onMessage: (json) => ifCurrent(() => _handle(json)),
+        onThrow: (message) => ifCurrent(
+          () => _state == SdkCoreState.loading
+              ? _breakDown('$name threw during start: $message')
+              : Logger.error('SDK Core threw: $message'),
+        ),
+        onFailure: (reason) =>
+            ifCurrent(() => _breakDown('$name stopped: $reason')),
+      ),
+    );
+  }
+
+  void _arm(int generation, String failure, {bool stopFirst = false}) {
+    _timer?.cancel();
+    _timer = Timer(timeout, () {
+      if (generation != _generation || _state != SdkCoreState.loading) return;
+      if (stopFirst) _post({'type': 'stop'});
+      _breakDown('$failure within ${timeout.inSeconds} s');
+    });
+  }
+
+  Map<String, Object?> _startMessage(String? saved) {
+    // Pinned by the monorepo fixture `shell-starts/flutter-1.4.0.json`: SDK
+    // Core never sends a message a shell didn't list in `features`.
+    final debug = Logger.level == LogLevel.debug;
+    return {
+      'type': 'start',
+      'protocol': 1,
+      'features': <String>[],
+      'platform': 'flutter',
+      'sdkVersion': sdkVersion,
+      'saved': saved,
+      'logLevel': debug ? 'debug' : 'error',
+      'debug': debug,
+    };
+  }
+
+  void _breakDown(String reason) {
+    Logger.error('$reason. Surveys stay off until the next setup.');
+    _tearDown();
+    _state = SdkCoreState.broken;
+    for (final call in [..._waiting, ..._inFlight.values]) {
+      call.finish(SdkCoreAnswer.error('not_setup', reason));
+    }
+    _waiting.clear();
+    _inFlight.clear();
+  }
+
+  /// Stops SDK Core when its widget unmounts. Waiting calls wait for the next
+  /// mount; calls SDK Core took end as `not_setup`, as it can't answer them.
+  void _stop() {
+    _post({'type': 'stop'});
+    _tearDown();
+    _state = SdkCoreState.idle;
+    for (final call in _inFlight.values) {
+      call.finish(
+        const SdkCoreAnswer.error(
+          'not_setup',
+          'The Formbricks widget unmounted',
+        ),
+      );
+    }
+    _inFlight.clear();
+  }
+
+  void _tearDown() {
+    _generation++;
+    _timer?.cancel();
+    engine.value?.close();
+    engine.value = null;
+    survey.value = null;
+    _source = null;
+  }
+
+  void _send(_Call call) {
+    _inFlight[call.id] = call;
+    _post({
+      'type': 'command',
+      'id': call.id,
+      'name': call.name,
+      'args': call.args,
+    });
+  }
+
+  void _post(Map<String, Object?> message) =>
+      engine.value?.send(jsonEncode(message));
+
+  void _handle(String json) {
+    final Object? message;
+    try {
+      message = jsonDecode(json);
+    } catch (_) {
+      return;
+    }
+    if (message is! Map<String, Object?>) return;
+    switch (message['type']) {
+      case 'ready':
+        _onReady(message);
+      case 'storage.save':
+        if (message['value'] case final String value) {
+          unawaited(storage.save(value));
+        }
+      case 'storage.remove':
+        unawaited(storage.remove());
+      case 'http.request':
+        final generation = _generation;
+        unawaited(
+          answerHttpRequest(
+            message,
+            appUrl: appUrl,
+            client: httpClient,
+            warn: Logger.warn,
+          ).then((response) {
+            if (generation == _generation) _post(response);
+          }),
+        );
+      case 'command.result':
+        _settle(message);
+      case 'survey.show':
+        _show(message);
+      case 'survey.close':
+        final id = message['id'];
+        if (id is String && id == survey.value?.id) _endShow('survey.closed');
+      case 'log':
+        _log(message);
+      // `survey.update` needs nothing: the shell resolves the appearance itself
+      // (`system` follows the app's theme). `event`: Flutter has no host events.
+    }
+  }
+
+  void _onReady(Map<String, Object?> message) {
+    if (_state != SdkCoreState.loading) return;
+    _timer?.cancel();
+    final version = message['coreVersion'] is String
+        ? message['coreVersion']
+        : 'unknown';
+    final kind = _source?.kind ?? 'unknown';
+    if (message['protocol'] != 1) {
+      _post({'type': 'stop'});
+      return _breakDown(
+        'Refused SDK Core $version ($kind): protocol '
+        '${message['protocol']}, this shell speaks 1',
+      );
+    }
+    _state = SdkCoreState.ready;
+    Logger.info('SDK Core $version ($kind), protocol 1');
+    for (final (name, args)
+        in onReady?.call() ?? const <(String, Map<String, Object?>)>[]) {
+      _send(_Call('call-${++_nextId}', name, args));
+    }
+    while (_waiting.isNotEmpty) {
+      _send(_waiting.removeFirst());
+    }
+  }
+
+  void _settle(Map<String, Object?> message) {
+    final call = _inFlight.remove(message['id']);
+    if (call == null) return;
+    if (message['ok'] == true) return call.finish(const SdkCoreAnswer.ok());
+    final error = message['error'];
+    final code = error is Map ? error['code'] : null;
+    final text = error is Map ? error['message'] : null;
+    call.finish(
+      SdkCoreAnswer.error(
+        code is String ? code : 'unknown',
+        text is String ? text : 'SDK Core sent no message',
+      ),
+    );
+  }
+
+  void _show(Map<String, Object?> message) {
+    final id = message['id'];
+    if (id is! String) return;
+    final props = message['props'];
+    final showUrl = props is Map ? props['appUrl'] : null;
+    final origin = originOf(showUrl is String ? showUrl : null);
+    String? failure;
+    if (survey.value != null) {
+      failure = 'busy';
+    } else if (props is! Map<String, Object?>) {
+      failure = 'survey.show carried no props';
+    } else if (origin == null || origin != originOf(appUrl)) {
+      // The page loads the renderer from this appUrl, so SDK Core must not be
+      // able to point it at another server.
+      failure = "the survey's appUrl is not on the app URL's origin";
+    }
+    if (failure != null) {
+      _post({'type': 'survey.failed', 'id': id, 'reason': failure});
+      return;
+    }
+    survey.value = SdkCoreSurveyShow._(
+      id,
+      props as Map<String, Object?>,
+      _generation,
+    );
+  }
+
+  void _endShow(String type, {String? reason}) {
+    final id = survey.value!.id;
+    survey.value = null;
+    _post({'type': type, 'id': id, 'reason': ?reason});
+  }
+
+  void _log(Map<String, Object?> message) {
+    final text = message['message'];
+    if (text is! String) return;
+    switch (message['level']) {
+      case 'error':
+        Logger.error(text);
+      case 'warn':
+        Logger.warn(text);
+      case 'info':
+        Logger.info(text);
+      default:
+        Logger.debug(text);
+    }
+  }
+}

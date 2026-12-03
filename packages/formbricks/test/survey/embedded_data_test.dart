@@ -35,6 +35,14 @@ void main() {
 
   tearDown(store.clear);
 
+  test('set returns the accepted changes as SDK Core takes them', () {
+    final date = DateTime.utc(2026, 1, 2);
+    expect(
+      store.set({'plan': 'pro', 'when': date, 'gone': null, 'bad': double.nan}),
+      {'plan': 'pro', 'when': '2026-01-02T00:00:00.000Z', 'gone': null},
+    );
+  });
+
   group('merge semantics', () {
     test('merges instead of replacing: setting one key keeps the others', () {
       Formbricks.setEmbeddedData({'plan': 'pro', 'screen': 'product'});

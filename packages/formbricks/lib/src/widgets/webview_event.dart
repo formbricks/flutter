@@ -33,14 +33,20 @@ final class SurveyRenderedEvent extends WebViewEvent {
 /// The runtime recorded a response.
 final class ResponseCreatedEvent extends WebViewEvent {
   /// Creates a response-created event.
-  const ResponseCreatedEvent();
+  const ResponseCreatedEvent([this.responseId]);
+
+  /// The server's response id; renderers before Formbricks 6.3 send none.
+  final String? responseId;
 }
 
 /// The survey was completed and the finished response was accepted by the
 /// backend (the runtime gates this on `isResponseSendingFinished`).
 final class FinishedEvent extends WebViewEvent {
   /// Creates a finished event.
-  const FinishedEvent();
+  const FinishedEvent([this.responseId]);
+
+  /// The server's response id, when the renderer sent one.
+  final String? responseId;
 }
 
 /// The runtime asked to close the survey.
@@ -105,13 +111,16 @@ List<WebViewEvent> parseWebViewEvents(String raw) {
 
   if (!_hasValidShape(map)) return const [];
 
+  final responseId = map['responseId'] is String
+      ? map['responseId'] as String
+      : null;
   final events = <WebViewEvent>[];
   if (map['onDisplayCreated'] == true) events.add(const DisplayCreatedEvent());
   if (map['onSurveyRendered'] == true) events.add(const SurveyRenderedEvent());
   if (map['onResponseCreated'] == true) {
-    events.add(const ResponseCreatedEvent());
+    events.add(ResponseCreatedEvent(responseId));
   }
-  if (map['onFinished'] == true) events.add(const FinishedEvent());
+  if (map['onFinished'] == true) events.add(FinishedEvent(responseId));
   if (map['onOpenExternalURL'] == true) {
     events.add(OpenExternalUrlEvent(_externalUrl(map)!));
   }

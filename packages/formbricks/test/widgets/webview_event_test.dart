@@ -28,6 +28,16 @@ void main() {
       );
     });
 
+    test('response-created and finished carry the response id when sent', () {
+      final events = parseWebViewEvents(
+        '{"onResponseCreated":true,"onFinished":true,"responseId":"r1"}',
+      );
+      expect((events[0] as ResponseCreatedEvent).responseId, 'r1');
+      expect((events[1] as FinishedEvent).responseId, 'r1');
+      final older = parseWebViewEvents('{"onFinished":true}').single;
+      expect((older as FinishedEvent).responseId, isNull);
+    });
+
     test('close', () {
       expect(parseWebViewEvents('{"onClose":true}').single, isA<CloseEvent>());
     });
