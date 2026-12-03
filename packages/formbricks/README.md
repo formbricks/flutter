@@ -165,6 +165,16 @@ error, no survey shows, and calls end with `NotSetupError` until the next
 Set `logLevel: LogLevel.debug` to see the SDK's `🧱 Formbricks - …` trace,
 which starts with the SDK Core version it runs; the default level is `error`. Logs never contain attribute values or other PII.
 
+### How the SDK updates its targeting code
+
+On start the SDK reads `<appUrl>/js/sdk/mobile.json` from your Formbricks
+server, downloads the SDK Core copy it names, checks its SHA-256 and keeps it
+in the SDK's own folder inside your app's sandbox. A targeting fix on the
+server reaches your app without an app release. If the download fails, fails
+its check, or the copy doesn't start, the copy bundled inside the SDK runs
+instead, so an offline first start or an older server still works. Nothing is
+downloaded from anywhere but your `appUrl`.
+
 ## Storage & privacy
 
 Config is persisted with `shared_preferences` under the key `formbricks-flutter`.

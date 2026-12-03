@@ -13,7 +13,15 @@ programming concepts, and no implementation details.
 
 **SDK Core** — The targeting code every Formbricks mobile SDK shares (filtered surveys, displays, user and workspace state). The Flutter SDK runs it in a 0×0 WebView inside the mounted `Formbricks` widget and only saves its state string, makes its HTTP calls to the app URL's origin and shows the surveys it picks.
 
-**Bundled copy** — The SDK Core file shipped inside the package (`assets/sdk_core/mobile.umd.cjs`), with the version and SHA-256 it was published with. It is the copy the SDK runs.
+**Protocol** — SDK Core's major version. The shell runs only copies of its own protocol.
+
+**Manifest** — The server's list of SDK Core copies, with version and SHA-256, at `<appUrl>/js/sdk/mobile.json`.
+
+**Bundled copy** — The SDK Core file shipped inside the package (`assets/sdk_core/mobile.umd.cjs`), with the version and SHA-256 it was published with. It runs whenever no downloaded copy can.
+
+**Stored copy** — The last downloaded SDK Core file that passed the hash check, kept on the device, one per app URL.
+
+**Loader** — The part of the shell that picks, downloads and checks SDK Core copies. It is never part of SDK Core.
 
 **Error cooldown** — After a failed first setup, the SDK waits 10 minutes before trying setup again for the same workspace and app URL.
 

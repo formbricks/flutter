@@ -9,6 +9,7 @@ import '../common/logger.dart';
 import '../sdk_version.dart';
 import 'sdk_core_engine.dart';
 import 'sdk_core_http.dart';
+import 'sdk_core_loader.dart';
 import 'sdk_core_source.dart';
 import 'sdk_core_storage.dart';
 
@@ -88,15 +89,19 @@ class _Call {
 ///   string; unmounting sends `stop` and drops the engine. Commands wait for
 ///   `ready`, up to 100 (the oldest is dropped with a warning), so a `setup()`
 ///   made before the widget mounts waits for it.
-/// - A copy that can't start, throws during `start`, sends no `ready` within
-///   10 s or speaks another protocol is broken: one error is logged, every
-///   waiting call ends as `not_setup`, no survey shows, and the next `setup`
-///   tries again. The app never crashes.
+/// - A downloaded copy that throws during `start`, sends no `ready` within
+///   10 s, speaks another protocol or fails once its code runs gives way to
+///   the bundled copy in the same session; the Loader deletes it and marks its
+///   hash bad.
+/// - An engine that fails before the code runs, or the bundled copy failing,
+///   breaks the shell: one error is logged, every waiting call ends as
+///   `not_setup`, no survey shows, and the next `setup` tries again. The app
+///   never crashes.
 class SdkCoreShell {
   /// Creates a shell. [onReady] gives the commands every new copy gets first,
   /// before the waiting ones: what SDK Core keeps only in memory.
   SdkCoreShell({
-    required this.loadSource,
+    required this.loader,
     required this.makeEngine,
     required this.httpClient,
     SdkCoreStorage? storage,
@@ -104,8 +109,8 @@ class SdkCoreShell {
     this.timeout = const Duration(seconds: 10),
   }) : storage = storage ?? SdkCoreStorage();
 
-  /// Picks the copy to run. The Loader (ENG-7745) goes behind this.
-  final Future<SdkCoreSource?> Function() loadSource;
+  /// Picks the copy to run, and hears how it went.
+  final SdkCoreLoading loader;
 
   /// Creates a fresh engine for each start.
   final SdkCoreEngine Function() makeEngine;
@@ -135,6 +140,10 @@ class SdkCoreShell {
   SdkCoreState _state = SdkCoreState.idle;
   final List<Object> _hosts = [];
   SdkCoreSource? _source;
+
+  // Whether the running copy's code got to run: only then does a failure
+  // count against the copy.
+  bool _codeIsRunning = false;
 
   // Bumped whenever an engine starts or goes away, so a late message, HTTP
   // answer or survey event of an earlier engine is dropped.
@@ -234,17 +243,22 @@ class SdkCoreShell {
       return;
     }
     _state = SdkCoreState.loading;
-    final source = await loadSource();
-    if (generation != _generation) return;
+    final source = await loader.pickCopy(appUrl);
+    if (generation == _generation) _run(source);
+  }
+
+  void _run(SdkCoreSource? source) {
     if (source == null) {
       return _breakDown(
         'SDK Core could not start: the bundled copy is missing',
       );
     }
+    final generation = ++_generation;
     _source = source;
+    _codeIsRunning = false;
     final created = makeEngine();
     engine.value = created;
-    final name = 'SDK Core ${source.version} (${source.kind})';
+    final name = 'SDK Core ${source.version} (${source.kind.name})';
     void ifCurrent(void Function() task) {
       if (generation == _generation &&
           (_state == SdkCoreState.loading || _state == SdkCoreState.ready)) {
@@ -252,15 +266,21 @@ class SdkCoreShell {
       }
     }
 
-    _arm(generation, 'The engine did not start');
+    _arm(generation, () => _breakDown('The engine did not start$_within'));
     created.start(
       source.code,
       SdkCoreEngineListener(
         // The ready timer starts only now, so a slow engine never counts
-        // against the copy. The Loader's crash-guard note goes here too.
-        onCodeWillRun: () => ifCurrent(
-          () => _arm(generation, '$name sent no ready', stopFirst: true),
-        ),
+        // against the copy. The crash-guard note is on disk before the code
+        // runs.
+        onCodeWillRun: () => ifCurrent(() {
+          loader.willStart(source);
+          _codeIsRunning = true;
+          _arm(generation, () {
+            _post({'type': 'stop'});
+            _copyFailed('$name sent no ready$_within');
+          });
+        }),
         onStarted: () => ifCurrent(() async {
           final saved = await storage.read();
           if (generation == _generation && _state == SdkCoreState.loading) {
@@ -270,22 +290,48 @@ class SdkCoreShell {
         onMessage: (json) => ifCurrent(() => _handle(json)),
         onThrow: (message) => ifCurrent(
           () => _state == SdkCoreState.loading
-              ? _breakDown('$name threw during start: $message')
+              ? _copyFailed('$name threw during start: $message')
               : Logger.error('SDK Core threw: $message'),
         ),
-        onFailure: (reason) =>
-            ifCurrent(() => _breakDown('$name stopped: $reason')),
+        // Before the code ran it is the engine's failure, not the copy's.
+        onFailure: (reason) => ifCurrent(
+          () => _state == SdkCoreState.loading && _codeIsRunning
+              ? _copyFailed('$name stopped: $reason')
+              : _breakDown('$name stopped: $reason'),
+        ),
       ),
     );
   }
 
-  void _arm(int generation, String failure, {bool stopFirst = false}) {
+  String get _within => ' within ${timeout.inSeconds} s';
+
+  void _arm(int generation, void Function() onTimeout) {
     _timer?.cancel();
     _timer = Timer(timeout, () {
-      if (generation != _generation || _state != SdkCoreState.loading) return;
-      if (stopFirst) _post({'type': 'stop'});
-      _breakDown('$failure within ${timeout.inSeconds} s');
+      if (generation == _generation && _state == SdkCoreState.loading) {
+        onTimeout();
+      }
     });
+  }
+
+  /// The running copy failed before `ready`. A downloaded copy gives way to
+  /// the bundled one; the bundled copy failing breaks the shell.
+  void _copyFailed(String reason) {
+    final failed = _source;
+    if (failed == null || failed.kind != SdkCoreSourceKind.downloaded) {
+      return _breakDown(reason);
+    }
+    Logger.error('$reason. It is removed; the bundled copy starts instead.');
+    _tearDown();
+    loader.didFail(failed);
+    final generation = _generation;
+    unawaited(
+      loader.bundledCopy().then((bundled) {
+        if (generation == _generation && _state == SdkCoreState.loading) {
+          _run(bundled);
+        }
+      }),
+    );
   }
 
   Map<String, Object?> _startMessage(String? saved) {
@@ -294,7 +340,7 @@ class SdkCoreShell {
     final debug = Logger.level == LogLevel.debug;
     return {
       'type': 'start',
-      'protocol': 1,
+      'protocol': sdkCoreProtocol,
       'features': <String>[],
       'platform': 'flutter',
       'sdkVersion': sdkVersion,
@@ -319,6 +365,8 @@ class SdkCoreShell {
   /// mount; calls SDK Core took end as `not_setup`, as it can't answer them.
   void _stop() {
     _post({'type': 'stop'});
+    final source = _source;
+    if (source != null) loader.didStop(source);
     _tearDown();
     _state = SdkCoreState.idle;
     for (final call in _inFlight.values) {
@@ -403,16 +451,18 @@ class SdkCoreShell {
     final version = message['coreVersion'] is String
         ? message['coreVersion']
         : 'unknown';
-    final kind = _source?.kind ?? 'unknown';
-    if (message['protocol'] != 1) {
+    final source = _source;
+    final kind = source?.kind.name ?? 'unknown';
+    if (message['protocol'] != sdkCoreProtocol) {
       _post({'type': 'stop'});
-      return _breakDown(
+      return _copyFailed(
         'Refused SDK Core $version ($kind): protocol '
-        '${message['protocol']}, this shell speaks 1',
+        '${message['protocol']}, this shell speaks $sdkCoreProtocol',
       );
     }
     _state = SdkCoreState.ready;
-    Logger.info('SDK Core $version ($kind), protocol 1');
+    Logger.info('SDK Core $version ($kind), protocol $sdkCoreProtocol');
+    if (source != null) loader.didStart(source);
     for (final (name, args)
         in onReady?.call() ?? const <(String, Map<String, Object?>)>[]) {
       _send(_Call('call-${++_nextId}', name, args));

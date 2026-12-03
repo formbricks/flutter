@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/widgets.dart';
 import 'package:formbricks/src/sdk_core/sdk_core_engine.dart';
+import 'package:formbricks/src/sdk_core/sdk_core_loader.dart';
 import 'package:formbricks/src/sdk_core/sdk_core_shell.dart';
 import 'package:formbricks/src/sdk_core/sdk_core_source.dart';
 import 'package:http/http.dart' as http;
@@ -56,16 +57,44 @@ class FakeEngine implements SdkCoreEngine {
   }
 }
 
+/// A Loader that always picks [source].
+class FixedLoader implements SdkCoreLoading {
+  const FixedLoader(this.source);
+
+  final SdkCoreSource source;
+
+  @override
+  Future<SdkCoreSource?> pickCopy(String? appUrl) async => source;
+
+  @override
+  Future<SdkCoreSource?> bundledCopy() async => source;
+
+  @override
+  void willStart(SdkCoreSource source) {}
+
+  @override
+  void didStart(SdkCoreSource source) {}
+
+  @override
+  void didFail(SdkCoreSource source) {}
+
+  @override
+  void didStop(SdkCoreSource source) {}
+}
+
 /// A shell on fake engines; [engines] lists them in the order they started.
 class TestShell {
   TestShell({
     http.Client? client,
     List<(String, Map<String, Object?>)> Function()? onReady,
   }) : shell = SdkCoreShell(
-         loadSource: () async => const SdkCoreSource(
-           code: '/* core */',
-           version: '9.9.9',
-           kind: 'test',
+         loader: const FixedLoader(
+           SdkCoreSource(
+             code: '/* core */',
+             version: '9.9.9',
+             sha256: '',
+             kind: SdkCoreSourceKind.test,
+           ),
          ),
          makeEngine: () => FakeEngine(),
          httpClient:

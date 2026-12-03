@@ -21,6 +21,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:formbricks/formbricks.dart';
+import 'package:formbricks/src/sdk_core/sdk_core_copy_store.dart';
+import 'package:formbricks/src/sdk_core/sdk_core_loader.dart';
 import 'package:formbricks/src/sdk_core/sdk_core_shell.dart';
 import 'package:formbricks/src/sdk_core/sdk_core_source.dart';
 import 'package:formbricks/src/sdk_core/webview_sdk_core_engine.dart';
@@ -58,9 +60,10 @@ void main() {
         'patrol_test/assets/conformance.umd.cjs',
       ),
       version: 'conformance',
-      kind: 'test',
+      sha256: '',
+      kind: SdkCoreSourceKind.test,
     );
-    final h = _Harness($, server, source);
+    final h = _Harness($, server, _FixedLoader(source));
     await h.run(() async {
       // 1. main: clear storage, start.
       await Formbricks.debugClearStoredConfig();
@@ -143,7 +146,7 @@ void main() {
     ($) async {
       final server = await _Server.start(_workspaceAnswer);
       final source = (await loadBundledSdkCore())!;
-      final h = _Harness($, server, source);
+      final h = _Harness($, server, _FixedLoader(source));
       await h.run(() async {
         await Formbricks.debugClearStoredConfig();
         // Before the widget mounts, as a host pushing context at launch does.
@@ -217,14 +220,117 @@ void main() {
       await server.close();
     },
   );
+
+  patrolTest(
+    "a downloaded copy runs, is kept in the SDK's own folder, and runs from "
+    'there on the next mount',
+    ($) async {
+      final bundled = (await loadBundledSdkCore())!;
+      final server = await _Server.start(_downloadAnswer(bundled));
+      final store = SdkCoreCopyStore(sdkCoreCopyRoot());
+      final h = _Harness(
+        $,
+        server,
+        SdkCoreLoader(
+          store: store,
+          client: http.Client(),
+          loadBundled: loadBundledSdkCore,
+        ),
+      );
+      final info =
+          '[INFO] - SDK Core ${bundled.version} (downloaded), protocol 1';
+      int infoLines() => h.lines.where((l) => l.contains(info)).length;
+      await h.run(() async {
+        await Formbricks.debugClearStoredConfig();
+        await h.mount();
+        await h.waitUntil(
+          'the downloaded copy is ready',
+          () => infoLines() == 1,
+        );
+        expect(store.copyInfo(server.url)?.sha256, bundled.sha256);
+        expect(
+          store.folder(server.url)!.path,
+          contains(
+            Platform.isAndroid
+                ? '/no_backup/formbricks/sdk-core/'
+                : '/Library/Application Support/com.formbricks.sdk/sdk-core/',
+          ),
+        );
+        expect(store.startingNote(server.url), isNull);
+
+        await h.remount();
+        await h.waitUntil('the stored copy is ready', () => infoLines() == 2);
+        expect(
+          server.requests.where((r) => r.path == '/js/sdk/mobile.umd.cjs'),
+          hasLength(1),
+          reason: 'the next mount runs the stored copy without downloading it',
+        );
+        expect(h.lines.where((l) => l.contains('[ERROR]')), isEmpty);
+        store.deleteCopy(server.url);
+      });
+      await server.close();
+    },
+  );
 }
+
+/// Always runs the one copy a test gives it.
+class _FixedLoader implements SdkCoreLoading {
+  _FixedLoader(this.source);
+
+  final SdkCoreSource source;
+
+  @override
+  Future<SdkCoreSource?> pickCopy(String? appUrl) async => source;
+
+  @override
+  Future<SdkCoreSource?> bundledCopy() async => source;
+
+  @override
+  void willStart(SdkCoreSource source) {}
+
+  @override
+  void didStart(SdkCoreSource source) {}
+
+  @override
+  void didFail(SdkCoreSource source) {}
+
+  @override
+  void didStop(SdkCoreSource source) {}
+}
+
+/// Serves the bundled copy as the server's download, next to the workspace.
+_Reply Function(HttpRequest, String, _Server) _downloadAnswer(
+  SdkCoreSource copy,
+) =>
+    (request, body, server) => switch (request.uri.path) {
+      '/js/sdk/mobile.json' => (
+        status: 200,
+        headers: _json,
+        body: jsonEncode({
+          'copies': [
+            {
+              'protocol': 1,
+              'version': copy.version,
+              'sha256': copy.sha256,
+              'url': 'mobile.umd.cjs?v=${copy.sha256.substring(0, 12)}',
+            },
+          ],
+        }),
+      ),
+      '/js/sdk/mobile.umd.cjs' => (
+        status: 200,
+        headers: const {},
+        body: copy.code,
+      ),
+      _ => _workspaceAnswer(request, body, server),
+    };
 
 /// Mounts and remounts the `Formbricks` widget on a shell that runs [source]
 /// against [server], and keeps every log line.
 class _Harness {
-  _Harness(this.$, this.server, SdkCoreSource source) {
+  _Harness(this.$, this.server, SdkCoreLoading loader) {
     sdkCoreShell = SdkCoreShell(
-      loadSource: () async => source,
+      loader: loader,
       makeEngine: () {
         engineStarts++;
         return WebViewSdkCoreEngine();
