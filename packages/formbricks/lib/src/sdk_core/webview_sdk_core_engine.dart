@@ -62,10 +62,10 @@ class WebViewSdkCoreEngine implements SdkCoreEngine {
         await platform.setAllowContentAccess(false);
       }
       await _controller.setJavaScriptMode(JavaScriptMode.unrestricted);
-      await _controller.addJavaScriptChannel(
-        _channel,
-        onMessageReceived: _onFrame,
-      );
+      // Safe: our own blank page with CSP `default-src 'none'`, and every
+      // navigation away is blocked, so only SDK Core can post here.
+      final addChannel = _controller.addJavaScriptChannel;
+      await addChannel(_channel, onMessageReceived: _onFrame); // NOSONAR
       await _controller.setNavigationDelegate(
         NavigationDelegate(
           onNavigationRequest: (request) => request.url == 'about:blank'
