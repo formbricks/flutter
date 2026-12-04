@@ -16,11 +16,13 @@ import 'package:formbricks/src/common/logger.dart';
 import 'package:formbricks/src/sdk_core/sdk_core_copy_store.dart';
 import 'package:formbricks/src/sdk_core/sdk_core_engine.dart';
 import 'package:formbricks/src/sdk_core/sdk_core_hash.dart';
+import 'package:formbricks/src/sdk_core/sdk_core_http.dart';
 import 'package:formbricks/src/sdk_core/sdk_core_loader.dart';
 import 'package:formbricks/src/sdk_core/sdk_core_shell.dart';
 import 'package:formbricks/src/sdk_core/sdk_core_source.dart';
 import 'package:formbricks/src/sdk_version.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _bundledVersion = '0.0.1-bundled';
@@ -308,6 +310,61 @@ void main() {
         logged('WARN').single,
         startsWith('SDK Core 1.3.0 could not be stored'),
       );
+    });
+  });
+
+  group('an app URL that is not https', () {
+    const httpUrl = 'http://app.formbricks.test';
+
+    SdkCoreLoader loaderCounting(List<Uri> requests) => SdkCoreLoader(
+      store: store,
+      client: MockClient((request) async {
+        requests.add(request.url);
+        return http.Response('', 404);
+      }),
+      loadBundled: () async => bundled,
+    );
+
+    test('never downloads; the bundled copy runs', () async {
+      final requests = <Uri>[];
+      final loader = loaderCounting(requests);
+      expect((await loader.pickCopy(httpUrl))!.kind, SdkCoreSourceKind.bundled);
+      loader.didStart(bundled);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(requests, isEmpty);
+      expect(logged('DEBUG').join('\n'), contains('not https'));
+    });
+
+    test('never runs a stored copy', () async {
+      final copy = FakeCopy('1.3.0');
+      store.saveCopy((
+        appUrl: httpUrl,
+        protocol: 1,
+        version: '1.3.0',
+        sha256: copy.sha256,
+      ), copy.bytes);
+      final picked = await loaderCounting([]).pickCopy(httpUrl);
+      expect(picked!.kind, SdkCoreSourceKind.bundled);
+    });
+
+    test('is allowed on a loopback host, for local development', () {
+      for (final url in [
+        'https://app.formbricks.test',
+        'http://localhost:3000',
+        'http://formbricks.localhost',
+        'http://127.0.0.1:3000',
+        'http://[::1]:3000',
+      ]) {
+        expect(allowsSdkCoreDownload(url), isTrue, reason: url);
+      }
+      for (final url in [
+        httpUrl,
+        'http://192.168.1.10:3000',
+        'http://localhost.evil.test',
+        'ftp://app.formbricks.test',
+      ]) {
+        expect(allowsSdkCoreDownload(url), isFalse, reason: url);
+      }
     });
   });
 

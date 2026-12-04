@@ -14,6 +14,22 @@ String? originOf(String? url) {
   return '$scheme://${uri.host.toLowerCase()}:${uri.port}';
 }
 
+/// Whether SDK Core may be downloaded from [url]: https only, so nobody on
+/// the network can plant a copy that is stored and runs on later starts.
+/// Plain http is allowed on a loopback host, for local development.
+bool allowsSdkCoreDownload(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || uri.host.isEmpty) return false;
+  final scheme = uri.scheme.toLowerCase();
+  if (scheme == 'https') return true;
+  final host = uri.host.toLowerCase();
+  return scheme == 'http' &&
+      (host == 'localhost' ||
+          host.endsWith('.localhost') ||
+          host == '127.0.0.1' ||
+          host == '::1');
+}
+
 /// Answers SDK Core's `http.request` with the `http.response` to send back.
 ///
 /// Only [appUrl]'s origin is answered; anything else gets `error: "network"`

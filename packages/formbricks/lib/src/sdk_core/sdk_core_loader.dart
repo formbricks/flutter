@@ -69,7 +69,8 @@ typedef SdkCoreManifestCopy = ({
 ///   names both hashes and what runs instead.
 ///
 /// Trust boundary: the file and its hash both come from the app URL's server
-/// over TLS, so the check catches cut-off downloads, stale or mixed CDN copies
+/// over TLS (an app URL that is not https gets the bundled copy only, except
+/// on a loopback host), so the check catches cut-off downloads, stale or mixed CDN copies
 /// and corrupted files, not a compromised server. Only the app URL's origin is
 /// ever fetched.
 class SdkCoreLoader implements SdkCoreLoading {
@@ -111,7 +112,17 @@ class SdkCoreLoader implements SdkCoreLoading {
 
   @override
   Future<SdkCoreSource?> pickCopy(String? appUrl) async {
-    _appUrl = appUrl == null ? null : normalizedAppUrl(appUrl);
+    final normalized = appUrl == null ? null : normalizedAppUrl(appUrl);
+    if (normalized != null && !allowsSdkCoreDownload(normalized)) {
+      Logger.debug(
+        'The app URL is not https, so SDK Core is not downloaded; the bundled '
+        'copy runs',
+      );
+    }
+    // Without an app URL nothing is downloaded, stored or run from storage.
+    _appUrl = normalized != null && allowsSdkCoreDownload(normalized)
+        ? normalized
+        : null;
     _readManifestThisStart = false;
     final url = _appUrl;
     if (url == null) return bundledCopy();
