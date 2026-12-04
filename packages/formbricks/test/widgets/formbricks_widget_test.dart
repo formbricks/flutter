@@ -129,6 +129,7 @@ void main() {
     });
     await tester.pump();
     await tester.pump();
+    expect(find.byKey(const Key('stub-webview')), findsOneWidget);
     engine.fromCore({'type': 'survey.close', 'id': 'show-1'});
     await tester.pump();
     await tester.pump();

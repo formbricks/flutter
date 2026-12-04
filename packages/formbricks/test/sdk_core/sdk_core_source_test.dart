@@ -36,7 +36,7 @@ void main() {
 
     expect(source!.kind, SdkCoreSourceKind.bundled);
     expect(source.code, code);
-    expect(source.version, '0.0.1');
+    expect(source.version, (jsonDecode(build) as Map)['version']);
     expect(source.sha256, sha256Hex(utf8.encode(code)));
   });
 
