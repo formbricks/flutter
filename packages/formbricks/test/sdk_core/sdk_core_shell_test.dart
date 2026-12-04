@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:fake_async/fake_async.dart';
@@ -5,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:formbricks/src/common/logger.dart';
 import 'package:formbricks/src/sdk_core/sdk_core_shell.dart';
+import 'package:formbricks/src/sdk_core/sdk_core_source.dart';
 import 'package:formbricks/src/sdk_core/sdk_core_storage.dart';
 import 'package:formbricks/src/sdk_version.dart';
 import 'package:http/http.dart' as http;
@@ -182,6 +184,51 @@ void main() {
     );
   });
 
+  group('reading the saved string', () {
+    TestShell shellWith(SdkCoreStorage storage, _RecordingLoader loader) =>
+        TestShell.from(
+          SdkCoreShell(
+            loader: loader,
+            makeEngine: FakeEngine.new,
+            httpClient: MockClient((_) async => http.Response('', 404)),
+            storage: storage,
+          ),
+        );
+
+    test('a failed read breaks the shell and leaves the copy good', () {
+      fakeAsync((async) {
+        final loader = _RecordingLoader();
+        final t = shellWith(
+          _Storage(() async => throw StateError('no')),
+          loader,
+        );
+        final answer = collect(t.shell.call('track', {'code': 'a'}));
+        boot(t, async);
+        expect(t.shell.state, SdkCoreState.broken);
+        expect(answer.single.code, 'not_setup');
+        async.elapse(const Duration(seconds: 20));
+        expect(loader.failed, isEmpty);
+      });
+    });
+
+    test('the 10 s for ready start once start is sent', () {
+      fakeAsync((async) {
+        final saved = Completer<String?>();
+        final loader = _RecordingLoader();
+        final t = shellWith(_Storage(() => saved.future), loader);
+        final engine = boot(t, async);
+        async.elapse(const Duration(seconds: 9));
+        saved.complete('saved');
+        async.flushMicrotasks();
+        expect(engine.sentOfType('start').single['saved'], 'saved');
+        async.elapse(const Duration(seconds: 9));
+        expect(loader.failed, isEmpty);
+        async.elapse(const Duration(seconds: 1));
+        expect(loader.failed, hasLength(1));
+      });
+    });
+  });
+
   group('a copy that cannot start', () {
     void expectBroken(
       TestShell t,
@@ -289,6 +336,57 @@ void main() {
     );
   });
 
+  group('the app URL', () {
+    // Mounts without [boot], which sets the app URL by hand.
+    FakeEngine start(TestShell t, FakeAsync async) {
+      t.shell.mount(host);
+      async.flushMicrotasks();
+      t.engine
+        ..boot()
+        ..ready();
+      async.flushMicrotasks();
+      return t.engine;
+    }
+
+    void expectAnswered(FakeEngine engine, String url, FakeAsync async) {
+      engine.fromCore({
+        'type': 'http.request',
+        'id': 'h1',
+        'method': 'GET',
+        'url': '$url/x',
+      });
+      async.flushMicrotasks();
+      expect(engine.sentOfType('http.response').single['status'], 200);
+    }
+
+    final client = MockClient((_) async => http.Response('', 200));
+
+    test(
+      'comes from the first setup SDK Core gets, not one that timed out',
+      () {
+        fakeAsync((async) {
+          final t = TestShell(client: client);
+          t.shell.call('setup', {'appUrl': 'https://a.test'});
+          async.elapse(const Duration(seconds: 10));
+          t.shell.call('setup', {'appUrl': 'https://b.test'});
+          expectAnswered(start(t, async), 'https://b.test', async);
+        });
+      },
+    );
+
+    test('comes from the first setup SDK Core gets, not one dropped', () {
+      fakeAsync((async) {
+        final t = TestShell(client: client);
+        t.shell.call('setup', {'appUrl': 'https://a.test'});
+        for (var i = 0; i < 99; i++) {
+          t.shell.call('track', {'code': '$i'});
+        }
+        t.shell.call('setup', {'appUrl': 'https://b.test'});
+        expectAnswered(start(t, async), 'https://b.test', async);
+      });
+    });
+  });
+
   group('commands', () {
     test(
       'an error answer carries its code and message; unknown ids are ignored',
@@ -336,7 +434,7 @@ void main() {
             ..ready()
             ..fromCore({'type': 'storage.remove'});
           async.flushMicrotasks();
-          String? read;
+          String? read = 'not read';
           t.shell.storage.read().then((value) => read = value);
           async.flushMicrotasks();
           expect(read, isNull);
@@ -399,7 +497,7 @@ void main() {
         async.flushMicrotasks();
         first.fromCore({'type': 'storage.save', 'value': 'late'});
         async.flushMicrotasks();
-        String? read;
+        String? read = 'not read';
         t.shell.storage.read().then((value) => read = value);
         async.flushMicrotasks();
         expect(read, isNull);
@@ -636,4 +734,31 @@ List<String> _captureLogs(void Function() run) {
     debugPrint = previous;
   }
   return lines;
+}
+
+class _Storage extends SdkCoreStorage {
+  _Storage(this._read);
+
+  final Future<String?> Function() _read;
+
+  @override
+  Future<String?> read() => _read();
+}
+
+/// Picks a downloaded copy and records the ones that failed.
+class _RecordingLoader extends FixedLoader {
+  _RecordingLoader()
+    : super(
+        const SdkCoreSource(
+          code: '/* core */',
+          version: '9.9.9',
+          sha256: 'abc',
+          kind: SdkCoreSourceKind.downloaded,
+        ),
+      );
+
+  final List<SdkCoreSource> failed = [];
+
+  @override
+  void didFail(SdkCoreSource source) => failed.add(source);
 }

@@ -87,20 +87,25 @@ class TestShell {
   TestShell({
     http.Client? client,
     List<(String, Map<String, Object?>)> Function()? onReady,
-  }) : shell = SdkCoreShell(
-         loader: const FixedLoader(
-           SdkCoreSource(
-             code: '/* core */',
-             version: '9.9.9',
-             sha256: '',
-             kind: SdkCoreSourceKind.test,
+  }) : this.from(
+         SdkCoreShell(
+           loader: const FixedLoader(
+             SdkCoreSource(
+               code: '/* core */',
+               version: '9.9.9',
+               sha256: '',
+               kind: SdkCoreSourceKind.test,
+             ),
            ),
+           makeEngine: () => FakeEngine(),
+           httpClient:
+               client ?? MockClient((_) async => http.Response('nothing', 404)),
+           onReady: onReady,
          ),
-         makeEngine: () => FakeEngine(),
-         httpClient:
-             client ?? MockClient((_) async => http.Response('nothing', 404)),
-         onReady: onReady,
-       ) {
+       );
+
+  /// Watches a shell built by the test, which must make [FakeEngine]s.
+  TestShell.from(this.shell) {
     shell.engine.addListener(() {
       final engine = shell.engine.value;
       if (engine is FakeEngine && !engines.contains(engine)) {

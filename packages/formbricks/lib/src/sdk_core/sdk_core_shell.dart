@@ -98,10 +98,10 @@ class _Call {
 ///   10 s, speaks another protocol or fails once its code runs gives way to
 ///   the bundled copy in the same session; the Loader deletes it and marks its
 ///   hash bad.
-/// - An engine that fails before the code runs, or the bundled copy failing,
-///   breaks the shell: one error is logged, every waiting call ends as
-///   `not_setup`, no survey shows, and the next `setup` tries again. The app
-///   never crashes.
+/// - An engine that fails before the code runs, a saved string that can't be
+///   read, or the bundled copy failing breaks the shell: one error is logged,
+///   every waiting call ends as `not_setup`, no survey shows, and the next
+///   `setup` tries again. The app never crashes.
 class SdkCoreShell {
   /// Creates a shell. [onReady] gives the commands every new copy gets first,
   /// before the waiting ones: what SDK Core keeps only in memory.
@@ -138,13 +138,16 @@ class SdkCoreShell {
   /// The survey the hosting widget shows, while one is open.
   final ValueNotifier<SdkCoreSurveyShow?> survey = ValueNotifier(null);
 
-  /// The app URL `setup` was given: HTTP calls and the survey renderer are
-  /// allowed on its origin only.
+  /// The app URL of the first `setup` SDK Core got: HTTP calls and the
+  /// survey renderer are allowed on its origin only. Until then, the first
+  /// `setup` call's, which picks the copy to start.
   String? appUrl;
 
   // SDK Core keeps the first `setup`'s app URL until it restarts and ignores
-  // a later one, so the shell does the same.
+  // a later one, so the shell does the same. A `setup` that timed out or was
+  // dropped never reached SDK Core, so only one sent to it counts.
   bool _appUrlFromSetup = false;
+  bool _setupSent = false;
 
   static const Duration _noWidgetWait = Duration(seconds: 10);
 
@@ -301,6 +304,11 @@ class SdkCoreShell {
       }
     }
 
+    void noReady() {
+      _post({'type': 'stop'});
+      _copyFailed('$name sent no ready$_within');
+    }
+
     _arm(generation, () => _breakDown('The engine did not start$_within'));
     created.start(
       source.code,
@@ -311,17 +319,10 @@ class SdkCoreShell {
         onCodeWillRun: () => ifCurrent(() {
           loader.willStart(source);
           _codeIsRunning = true;
-          _arm(generation, () {
-            _post({'type': 'stop'});
-            _copyFailed('$name sent no ready$_within');
-          });
+          _arm(generation, noReady);
         }),
-        onStarted: () => ifCurrent(() async {
-          final saved = await storage.read();
-          if (generation == _generation && _state == SdkCoreState.loading) {
-            _post(_startMessage(saved));
-          }
-        }),
+        onStarted: () =>
+            ifCurrent(() => unawaited(_sendStart(generation, noReady))),
         onMessage: (json) => ifCurrent(() => _handle(json)),
         onThrow: (message) => ifCurrent(
           () => _state == SdkCoreState.loading
@@ -339,6 +340,27 @@ class SdkCoreShell {
   }
 
   String get _within => ' within ${timeout.inSeconds} s';
+
+  // The time for `ready` starts again once `start` is sent, so a slow read
+  // never counts against the copy. A failed read is the shell's failure, not
+  // the copy's.
+  Future<void> _sendStart(int generation, void Function() noReady) async {
+    final String? saved;
+    try {
+      saved = await storage.read();
+    } catch (error) {
+      if (generation == _generation && _state == SdkCoreState.loading) {
+        final source = _source;
+        if (source != null) loader.didStop(source);
+        _breakDown('Could not read the saved SDK state: $error');
+      }
+      return;
+    }
+    if (generation == _generation && _state == SdkCoreState.loading) {
+      _post(_startMessage(saved));
+      _arm(generation, noReady);
+    }
+  }
 
   void _arm(int generation, void Function() onTimeout) {
     _timer?.cancel();
@@ -390,6 +412,7 @@ class SdkCoreShell {
     _tearDown();
     _state = SdkCoreState.broken;
     _appUrlFromSetup = false;
+    _setupSent = false;
     for (final call in _inFlight.values) {
       call.finish(SdkCoreAnswer.error('not_setup', reason));
     }
@@ -413,6 +436,7 @@ class SdkCoreShell {
     _tearDown();
     _state = SdkCoreState.idle;
     _appUrlFromSetup = false;
+    _setupSent = false;
     for (final call in _inFlight.values) {
       call.finish(
         const SdkCoreAnswer.error(
@@ -434,6 +458,10 @@ class SdkCoreShell {
   }
 
   void _send(_Call call) {
+    if (call.name == 'setup' && !_setupSent) {
+      _setupSent = true;
+      if (call.args['appUrl'] case final String url) appUrl = url;
+    }
     _inFlight[call.id] = call;
     _post({
       'type': 'command',
