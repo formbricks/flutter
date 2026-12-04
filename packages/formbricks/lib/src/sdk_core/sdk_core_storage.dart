@@ -15,18 +15,34 @@ class SdkCoreStorage {
   // them, and a read waits for the writes before it.
   Future<void> _writes = Future<void>.value();
 
+  // What the last read found or the last write asked for, so the shell can
+  // look at it without waiting.
+  ({String? value})? _latest;
+
+  /// The saved string as of the last read or write, at once; null before the
+  /// first read of this run.
+  ({String? value})? get latest => _latest;
+
   /// The saved string, once every earlier write has landed.
   Future<String?> read() async {
     await _writes;
-    return (await SharedPreferences.getInstance()).getString(key);
+    final value = (await SharedPreferences.getInstance()).getString(key);
+    // A write asked for meanwhile is newer than what this read found.
+    _latest ??= (value: value);
+    return value;
   }
 
   /// Saves [value]. A failed write is logged.
-  Future<void> save(String value) =>
-      _write((prefs) => prefs.setString(key, value));
+  Future<void> save(String value) {
+    _latest = (value: value);
+    return _write((prefs) => prefs.setString(key, value));
+  }
 
   /// Removes the saved string. A failed write is logged.
-  Future<void> remove() => _write((prefs) => prefs.remove(key));
+  Future<void> remove() {
+    _latest = (value: null);
+    return _write((prefs) => prefs.remove(key));
+  }
 
   Future<void> _write(Future<bool> Function(SharedPreferences) write) =>
       _writes = _writes.then((_) async {

@@ -272,6 +272,23 @@ void main() {
     );
 
     test(
+      'a different user clears the copy at once, so data set right after survives',
+      () async {
+        engine.fromCore({
+          'type': 'storage.save',
+          'value': '{"user":{"data":{"userId":"first"}}}',
+        });
+        Formbricks.setEmbeddedData({'old': 1});
+        unawaited(Formbricks.setUserId('second'));
+        Formbricks.setEmbeddedData({'new': 2});
+        await settle();
+        expect(replayMemoryState().single.$2, {
+          'data': {'new': 2},
+        });
+      },
+    );
+
+    test(
       'logout and a different user clear the copy; a first identification keeps it',
       () async {
         Formbricks.setEmbeddedData({'plan': 'pro'});

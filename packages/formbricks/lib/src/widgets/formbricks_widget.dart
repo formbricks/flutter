@@ -150,7 +150,8 @@ class Formbricks extends StatefulWidget {
       );
     }
     if (httpClient != null) sdkCoreShell.httpClient = httpClient;
-    // The shell takes the app URL from the run's first setup, as SDK Core does.
+    // SDK Core refuses a later setup on another origin, so the shell keeps
+    // the app URL of the run's first setup.
     final normalizedAppUrl = appUrl.replaceAll(RegExp(r'/+$'), '');
     return _send('setup', {
       'appUrl': normalizedAppUrl,
@@ -191,16 +192,24 @@ class Formbricks extends StatefulWidget {
   /// the prior user state, Embedded Data included, first.
   static Future<Result<void, FormbricksError>> setUserId(String userId) async {
     // SDK Core clears Embedded Data when the user changes, and so must the
-    // shell's copy. The read starts before the command is queued, so it sees
-    // the user from before this call; the command is queued before the read
-    // finishes, so a call made right after this one still comes after it.
-    final saved = sdkCoreShell.storage.read();
+    // shell's copy: here, when the call is made, so Embedded Data set right
+    // after it survives. Before the first read of this run the saved user
+    // isn't known yet; that read starts before the command is queued, so it
+    // sees the user from before this call.
+    final storage = sdkCoreShell.storage;
+    final known = storage.latest;
+    final saved = known == null ? storage.read() : null;
+    if (known != null) _clearIfOtherUser(known.value, userId);
     final answer = sdkCoreShell.call('setUserId', {'userId': userId});
-    final current = _savedUserId(await saved);
+    if (saved != null) _clearIfOtherUser(await saved, userId);
+    return _result('setUserId', await answer);
+  }
+
+  static void _clearIfOtherUser(String? saved, String userId) {
+    final current = _savedUserId(saved);
     if (current != null && current != userId) {
       EmbeddedDataStore.instance.clear();
     }
-    return _result('setUserId', await answer);
   }
 
   /// Sets a single contact attribute [key] = [value]. Throws

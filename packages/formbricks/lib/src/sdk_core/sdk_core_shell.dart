@@ -143,8 +143,8 @@ class SdkCoreShell {
   /// `setup` call's, which picks the copy to start.
   String? appUrl;
 
-  // SDK Core keeps the first `setup`'s app URL until it restarts and ignores
-  // a later one, so the shell does the same. A `setup` that timed out or was
+  // SDK Core refuses a later `setup` on another origin until it restarts, so
+  // the shell keeps the first one's app URL. A `setup` that timed out or was
   // dropped never reached SDK Core, so only one sent to it counts.
   bool _appUrlFromSetup = false;
   bool _setupSent = false;
