@@ -2,11 +2,12 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:formbricks/formbricks.dart';
+import 'package:formbricks/src/common/appearance.dart';
 import 'package:formbricks/src/sdk_core/sdk_core_storage.dart';
 import 'package:formbricks/src/sdk_version.dart';
 import 'package:formbricks/src/survey/embedded_data.dart';
 import 'package:formbricks/src/widgets/formbricks_widget.dart'
-    show replayEmbeddedData, sdkCoreShell;
+    show replayMemoryState, sdkCoreShell;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'sdk_core/fakes.dart';
@@ -28,7 +29,7 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     EmbeddedDataStore.instance.clear();
-    t = TestShell(onReady: replayEmbeddedData);
+    t = TestShell(onReady: replayMemoryState);
     sdkCoreShell = t.shell..appUrl = 'https://app.formbricks.test';
     t.shell.mount(Object());
     await settle();
@@ -89,6 +90,23 @@ void main() {
         'workspaceId': 'wsp',
       });
       expect(t.shell.appUrl, 'https://app.x');
+    });
+
+    test('a second setup keeps the first app URL, as SDK Core does', () async {
+      await run(
+        () => Formbricks.setup(appUrl: 'https://a.x', workspaceId: 'w'),
+      );
+      await run(
+        () => Formbricks.setup(appUrl: 'https://b.x', workspaceId: 'w'),
+      );
+      expect(t.shell.appUrl, 'https://a.x');
+
+      engine.fromCore({
+        'type': 'survey.show',
+        'id': 's1',
+        'props': {'appUrl': 'https://a.x', 'survey': <String, Object?>{}},
+      });
+      expect(t.shell.survey.value?.id, 's1');
     });
 
     test(
@@ -223,7 +241,7 @@ void main() {
             },
           ],
         );
-        final (name, args) = replayEmbeddedData().single;
+        final (name, args) = replayMemoryState().single;
         expect(name, 'setEmbeddedData');
         expect(args, {
           'data': {'seats': 3},
@@ -236,7 +254,7 @@ void main() {
       () async {
         Formbricks.setEmbeddedData({'plan': 'pro'});
         await run(() => Formbricks.setUserId('first'));
-        expect(replayEmbeddedData(), isNotEmpty);
+        expect(replayMemoryState(), isNotEmpty);
 
         // SDK Core saved the identified user.
         engine.fromCore({
@@ -244,16 +262,30 @@ void main() {
           'value': '{"user":{"data":{"userId":"first"}}}',
         });
         await run(() => Formbricks.setUserId('first'));
-        expect(replayEmbeddedData(), isNotEmpty);
+        expect(replayMemoryState(), isNotEmpty);
         await run(() => Formbricks.setUserId('second'));
-        expect(replayEmbeddedData(), isEmpty);
+        expect(replayMemoryState(), isEmpty);
 
         Formbricks.setEmbeddedData({'plan': 'pro'});
         await run(Formbricks.logout);
-        expect(replayEmbeddedData(), isEmpty);
+        expect(replayMemoryState(), isEmpty);
       },
     );
   });
+
+  test(
+    'setAppearance reaches SDK Core, and every new one gets it on ready',
+    () async {
+      addTearDown(AppearanceState.instance.reset);
+      Formbricks.setAppearance(FormbricksAppearance.system);
+      await settle();
+      expect(lastCommand()['name'], 'setAppearance');
+      expect(lastCommand()['args'], {'appearance': 'system'});
+      final (name, args) = replayMemoryState().first;
+      expect(name, 'setAppearance');
+      expect(args, {'appearance': 'system'});
+    },
+  );
 
   test(
     'debugStoredConfig reads and debugClearStoredConfig removes the saved string',

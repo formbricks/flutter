@@ -114,12 +114,14 @@ String buildSurveyHtml(
         postFormbricksMessage({ type: 'Geometry', data: rect });
       };
 
+      // A failure ends the show as failed, not closed: SDK Core doesn't count
+      // it as a display.
       let closedForError = false;
-      function closeOnError(message, error) {
+      function closeOnError(reason, error) {
         if (closedForError) return;
         closedForError = true;
-        console.error(message, error || '');
-        postFormbricksMessage({ onClose: true });
+        console.error(reason, error || '');
+        postFormbricksMessage({ onFailed: true, reason: reason });
       }
 
       function loadSurvey() {
@@ -138,13 +140,13 @@ String buildSurveyHtml(
 
           const runtime = window.formbricksSurveys;
           if (!runtime || typeof runtime.renderSurvey !== 'function') {
-            closeOnError('Formbricks Surveys library is unavailable.');
+            closeOnError('the survey renderer is unavailable');
             return;
           }
           runtime.renderSurvey(surveyProps);
           postFormbricksMessage({ onSurveyRendered: true });
         } catch (error) {
-          closeOnError('Failed to render Formbricks survey:', error);
+          closeOnError('the survey renderer threw', error);
         }
       }
 
@@ -152,7 +154,7 @@ String buildSurveyHtml(
       script.src = $scriptUrlJson;
       script.async = true;
       const scriptLoadTimeout = window.setTimeout(
-        () => closeOnError('Timed out loading Formbricks Surveys library.'),
+        () => closeOnError('the survey renderer did not load within 15 s'),
         15000,
       );
       script.onload = () => {
@@ -161,7 +163,7 @@ String buildSurveyHtml(
       };
       script.onerror = (error) => {
         window.clearTimeout(scriptLoadTimeout);
-        closeOnError('Failed to load Formbricks Surveys library:', error);
+        closeOnError('the survey renderer failed to load', error);
       };
 
       document.head.appendChild(script);

@@ -63,23 +63,30 @@ void main() {
       expect(propsBlock, contains('onClose,'));
     });
 
-    test('script and runtime failures close the survey route', () {
+    test('a renderer load error, timeout or throw fails the show', () {
       final html = _html();
-      const timeoutClose =
-          "closeOnError('Timed out loading Formbricks Surveys library.')";
+      final start = html.indexOf('function closeOnError');
+      final closeOnError = html.substring(
+        start,
+        html.indexOf('function loadSurvey', start),
+      );
 
-      expect(html, contains('function closeOnError'));
       expect(html, contains('let closedForError = false'));
       expect(html, contains('if (!closedForError) loadSurvey()'));
-      expect(html, contains('postFormbricksMessage({ onClose: true })'));
-      expect(html, contains("typeof runtime.renderSurvey !== 'function'"));
-      expect(html, contains('script.onerror = (error) =>'));
-      expect(html, contains('scriptLoadTimeout'));
-      expect(html, contains(timeoutClose));
+      // Failed, not closed: SDK Core doesn't count a failed show.
       expect(
-        html,
-        contains("closeOnError('Failed to render Formbricks survey:'"),
+        closeOnError,
+        contains('postFormbricksMessage({ onFailed: true, reason: reason })'),
       );
+      expect(closeOnError, isNot(contains('onClose')));
+      for (final reason in [
+        'the survey renderer failed to load',
+        'the survey renderer did not load within 15 s',
+        'the survey renderer is unavailable',
+        'the survey renderer threw',
+      ]) {
+        expect(html, contains("closeOnError('$reason'"));
+      }
     });
 
     test('reports the render once renderSurvey has returned', () {

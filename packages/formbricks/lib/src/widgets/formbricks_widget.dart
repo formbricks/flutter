@@ -34,18 +34,28 @@ SdkCoreShell sdkCoreShell = SdkCoreShell(
   ),
   makeEngine: WebViewSdkCoreEngine.new,
   httpClient: http.Client(),
-  onReady: replayEmbeddedData,
+  onReady: replayMemoryState,
 );
 
-/// SDK Core keeps Embedded Data in memory only, so a copy started on a remount
-/// gets the bag back first. The shell mirrors it for that alone.
+/// SDK Core keeps Embedded Data and the appearance in memory only, so a copy
+/// started on a remount gets them back first. The shell mirrors them for that
+/// alone.
 @visibleForTesting
-List<(String, Map<String, Object?>)> replayEmbeddedData() {
+List<(String, Map<String, Object?>)> replayMemoryState() {
   final bag = EmbeddedDataStore.instance.snapshot();
   return [
+    if (AppearanceState.instance.current != FormbricksAppearance.light)
+      ('setAppearance', _appearanceArgs()),
     if (bag.isNotEmpty) ('setEmbeddedData', {'data': bag}),
   ];
 }
+
+// SDK Core gets the requested value, `system` included. The renderer gets the
+// shell's own light/dark instead, the one prop the shell changes: only the
+// shell can see the app's theme.
+Map<String, Object?> _appearanceArgs() => {
+  'appearance': AppearanceState.instance.current.name,
+};
 
 /// The type of the "no argument" marker for [Formbricks.clearEmbeddedData].
 ///
@@ -70,7 +80,7 @@ const Object _clearWholeBag = _ClearWholeBag();
 /// mounted, sets the SDK up on mount (idempotent) and renders any survey SDK
 /// Core shows in a modal WebView route. The static methods hand their calls to
 /// SDK Core in order; calls made before it is running, `setup()` included,
-/// wait until the widget mounts.
+/// wait up to 10 s for the widget to mount, then end as not set up.
 class Formbricks extends StatefulWidget {
   /// Creates the host widget for [appUrl] / [workspaceId].
   const Formbricks({
@@ -116,7 +126,7 @@ class Formbricks extends StatefulWidget {
   /// Completes with `Ok` on success or `Err(MissingFieldError)` for invalid
   /// input. Throws [FormbricksSetupError] if setup fails on the network or is
   /// refused (a failed first setup puts the SDK in a 10-minute error state).
-  /// Waits for a mounted [Formbricks] widget, which runs SDK Core.
+  /// Waits up to 10 s for a mounted [Formbricks] widget, which runs SDK Core.
   static Future<Result<void, FormbricksError>> setup({
     required String appUrl,
     required String workspaceId,
@@ -139,10 +149,9 @@ class Formbricks extends StatefulWidget {
         ),
       );
     }
-    final shell = sdkCoreShell;
-    if (httpClient != null) shell.httpClient = httpClient;
+    if (httpClient != null) sdkCoreShell.httpClient = httpClient;
+    // The shell takes the app URL from the run's first setup, as SDK Core does.
     final normalizedAppUrl = appUrl.replaceAll(RegExp(r'/+$'), '');
-    shell.appUrl = normalizedAppUrl;
     return _send('setup', {
       'appUrl': normalizedAppUrl,
       'workspaceId': workspaceId,
@@ -153,8 +162,8 @@ class Formbricks extends StatefulWidget {
   /// [FormbricksAppearance.dark], or [FormbricksAppearance.system] to follow the
   /// app's own theme (its `Theme` / `ThemeMode`), not the phone's.
   ///
-  /// Synchronous and kept in the SDK, not in SDK Core, so it works before
-  /// `setup` completes. An open survey switches in place and keeps its answers.
+  /// Synchronous, so it works before `setup` completes. An open survey switches
+  /// in place and keeps its answers.
   /// Kept across [logout], forgotten when the app restarts, and never sent to the
   /// server. A string (`'dark'`) is accepted too; an unknown value is logged and
   /// falls back to light.
@@ -164,6 +173,7 @@ class Formbricks extends StatefulWidget {
   /// ```
   static void setAppearance(Object appearance) {
     AppearanceState.instance.set(appearance);
+    _sendIfRunning('setAppearance', _appearanceArgs());
   }
 
   /// Tracks a code action. Throws [NotSetupError] before setup.
@@ -306,8 +316,8 @@ class Formbricks extends StatefulWidget {
   /// will repopulate storage.
   static Future<void> debugClearStoredConfig() => sdkCoreShell.storage.remove();
 
-  // Embedded Data commands go to a running SDK Core only: a new one gets the
-  // whole bag on `ready`.
+  // Embedded Data and appearance go to a running SDK Core only: a new one gets
+  // them on `ready`.
   static void _sendIfRunning(String name, Map<String, Object?> args) {
     if (sdkCoreShell.state == SdkCoreState.ready) {
       unawaited(sdkCoreShell.call(name, args));

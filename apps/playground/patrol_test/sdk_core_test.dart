@@ -27,7 +27,7 @@ import 'package:formbricks/src/sdk_core/sdk_core_shell.dart';
 import 'package:formbricks/src/sdk_core/sdk_core_source.dart';
 import 'package:formbricks/src/sdk_core/webview_sdk_core_engine.dart';
 import 'package:formbricks/src/widgets/formbricks_widget.dart'
-    show replayEmbeddedData, sdkCoreShell;
+    show replayMemoryState, sdkCoreShell;
 import 'package:formbricks/src/widgets/webview_event.dart';
 import 'package:formbricks/src/widgets/webview_navigation.dart';
 import 'package:http/http.dart' as http;
@@ -339,7 +339,7 @@ class _Harness {
         return WebViewSdkCoreEngine();
       },
       httpClient: http.Client(),
-      onReady: replayEmbeddedData,
+      onReady: replayMemoryState,
     );
   }
 

@@ -237,6 +237,8 @@ class _SurveyWebViewState extends State<SurveyWebView> {
         widget.onEvent('survey.finished', responseId: responseId);
       case OpenExternalUrlEvent(:final url):
         unawaited(openExternalUrl(url, launch: widget.launch));
+      case FailedEvent(:final reason):
+        _failSurvey(reason);
       case CloseEvent():
         _closeSurvey();
       case GeometryEvent(:final rect):
@@ -246,16 +248,16 @@ class _SurveyWebViewState extends State<SurveyWebView> {
     }
   }
 
-  void _handleWebViewLoadError() {
+  void _handleWebViewLoadError() =>
+      _failSurvey('the survey WebView failed to load');
+
+  void _failSurvey(String reason) {
     if (!mounted || _closing) return;
-    Logger.error('Survey WebView failed to load. Closing survey.');
+    Logger.error('The survey failed: $reason. Closing it.');
     _closing = true;
     _phase = _SurveyPhase.closing;
     _dismissPresentation();
-    widget.onEvent(
-      'survey.failed',
-      reason: 'the survey WebView failed to load',
-    );
+    widget.onEvent('survey.failed', reason: reason);
   }
 
   void _closeSurvey({bool alreadyDismissed = false}) {

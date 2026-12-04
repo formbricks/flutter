@@ -73,7 +73,11 @@ class _Call {
   final Map<String, Object?> args;
   final Completer<SdkCoreAnswer> answer = Completer<SdkCoreAnswer>();
 
+  // Ends the call if no widget mounts in time.
+  Timer? noWidget;
+
   void finish(SdkCoreAnswer result) {
+    noWidget?.cancel();
     if (!answer.isCompleted) answer.complete(result);
   }
 }
@@ -88,7 +92,8 @@ class _Call {
 /// - Each mount of the hosting widget starts SDK Core afresh from the saved
 ///   string; unmounting sends `stop` and drops the engine. Commands wait for
 ///   `ready`, up to 100 (the oldest is dropped with a warning), so a `setup()`
-///   made before the widget mounts waits for it.
+///   made before the widget mounts waits for it. A call ends as `not_setup` if
+///   no widget mounts within 10 s, or when the last widget unmounts.
 /// - A downloaded copy that throws during `start`, sends no `ready` within
 ///   10 s, speaks another protocol or fails once its code runs gives way to
 ///   the bundled copy in the same session; the Loader deletes it and marks its
@@ -137,6 +142,12 @@ class SdkCoreShell {
   /// allowed on its origin only.
   String? appUrl;
 
+  // SDK Core keeps the first `setup`'s app URL until it restarts and ignores
+  // a later one, so the shell does the same.
+  bool _appUrlFromSetup = false;
+
+  static const Duration _noWidgetWait = Duration(seconds: 10);
+
   SdkCoreState _state = SdkCoreState.idle;
   final List<Object> _hosts = [];
   SdkCoreSource? _source;
@@ -162,7 +173,11 @@ class SdkCoreShell {
   /// A `Formbricks` widget mounted. The first one starts SDK Core.
   void mount(Object widget) {
     _hosts.add(widget);
-    if (_hosts.length == 1) unawaited(_load());
+    if (_hosts.length > 1) return;
+    for (final call in _waiting) {
+      call.noWidget?.cancel();
+    }
+    unawaited(_load());
   }
 
   /// A `Formbricks` widget unmounted. When it hosted the engine, SDK Core
@@ -175,7 +190,8 @@ class SdkCoreShell {
     // can't be rebuilt while the tree is locked.
     scheduleMicrotask(() {
       _stop();
-      if (host != null) unawaited(_load());
+      if (host != null) return unawaited(_load());
+      _failWaiting('No Formbricks widget is mounted');
     });
   }
 
@@ -186,7 +202,14 @@ class SdkCoreShell {
     Map<String, Object?> args = const {},
   ]) {
     final call = _Call('call-${++_nextId}', name, args);
-    if (name == 'setup' && _state == SdkCoreState.broken) unawaited(_load());
+    if (name == 'setup') {
+      final url = args['appUrl'];
+      if (!_appUrlFromSetup && url is String) {
+        appUrl = url;
+        _appUrlFromSetup = true;
+      }
+      if (_state == SdkCoreState.broken) unawaited(_load());
+    }
     switch (_state) {
       case SdkCoreState.broken:
         call.finish(
@@ -196,6 +219,18 @@ class SdkCoreShell {
         _send(call);
       case SdkCoreState.idle || SdkCoreState.loading:
         _waiting.add(call);
+        if (host == null) {
+          call.noWidget = Timer(_noWidgetWait, () {
+            if (host == null && _waiting.remove(call)) {
+              call.finish(
+                const SdkCoreAnswer.error(
+                  'not_setup',
+                  'No Formbricks widget mounted within 10 s',
+                ),
+              );
+            }
+          });
+        }
         if (_waiting.length > 100) {
           final dropped = _waiting.removeFirst();
           Logger.warn(
@@ -354,11 +389,19 @@ class SdkCoreShell {
     Logger.error('$reason. Surveys stay off until the next setup.');
     _tearDown();
     _state = SdkCoreState.broken;
-    for (final call in [..._waiting, ..._inFlight.values]) {
+    _appUrlFromSetup = false;
+    for (final call in _inFlight.values) {
+      call.finish(SdkCoreAnswer.error('not_setup', reason));
+    }
+    _inFlight.clear();
+    _failWaiting(reason);
+  }
+
+  void _failWaiting(String reason) {
+    for (final call in _waiting) {
       call.finish(SdkCoreAnswer.error('not_setup', reason));
     }
     _waiting.clear();
-    _inFlight.clear();
   }
 
   /// Stops SDK Core when its widget unmounts. Waiting calls wait for the next
@@ -369,6 +412,7 @@ class SdkCoreShell {
     if (source != null) loader.didStop(source);
     _tearDown();
     _state = SdkCoreState.idle;
+    _appUrlFromSetup = false;
     for (final call in _inFlight.values) {
       call.finish(
         const SdkCoreAnswer.error(

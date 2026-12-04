@@ -91,16 +91,34 @@ void main() {
       });
     });
 
-    test('a call made before any widget mounts waits for one', () {
+    test('a call waits 10 s for a widget to mount, then ends as not_setup', () {
       fakeAsync((async) {
         final t = TestShell();
-        final answer = collect(t.shell.call('track', {'code': 'a'}));
-        async.elapse(const Duration(minutes: 1));
-        expect(answer, isEmpty);
-        expect(t.engines, isEmpty);
+        final late = collect(t.shell.call('track', {'code': 'late'}));
+        async.elapse(const Duration(seconds: 9));
+        expect(late, isEmpty);
+        async.elapse(const Duration(seconds: 1));
+        expect(late.single.code, 'not_setup');
 
+        final inTime = collect(t.shell.call('track', {'code': 'in time'}));
+        async.elapse(const Duration(seconds: 9));
         final engine = boot(t, async)..ready();
-        expect(engine.sentOfType('command').single['name'], 'track');
+        async.elapse(const Duration(minutes: 1));
+        expect(inTime, isEmpty);
+        expect(engine.sentOfType('command').single['args'], {
+          'code': 'in time',
+        });
+      });
+    });
+
+    test('waiting calls end as not_setup when the last widget unmounts', () {
+      fakeAsync((async) {
+        final t = TestShell();
+        boot(t, async);
+        final waiting = collect(t.shell.call('track', {'code': 'a'}));
+        t.shell.unmount(host);
+        async.flushMicrotasks();
+        expect(waiting.single.code, 'not_setup');
       });
     });
 

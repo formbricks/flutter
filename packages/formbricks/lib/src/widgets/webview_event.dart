@@ -55,6 +55,15 @@ final class CloseEvent extends WebViewEvent {
   const CloseEvent();
 }
 
+/// The renderer failed to load, timed out or threw: the show failed.
+final class FailedEvent extends WebViewEvent {
+  /// Creates a failed event with [reason].
+  const FailedEvent(this.reason);
+
+  /// Why, in a few words.
+  final String reason;
+}
+
 /// The runtime asked to open an external URL.
 final class OpenExternalUrlEvent extends WebViewEvent {
   /// Creates an open-external-URL event for [url].
@@ -93,8 +102,9 @@ final class GeometryEvent extends WebViewEvent {
 /// - A `Console` payload maps to a single [ConsoleEvent] (mutually exclusive,
 ///   like the runtime handler).
 /// - Otherwise one event is emitted per truthy flag, in handler order
-///   (display, response, finished, open-external-url, close). A well-formed but
-///   non-actionable payload (e.g. `{}`) yields `const []` quietly.
+///   (display, response, finished, open-external-url, failed, close). A
+///   well-formed but non-actionable payload (e.g. `{}`) yields `const []`
+///   quietly.
 List<WebViewEvent> parseWebViewEvents(String raw) {
   final map = _decodeMessage(raw);
   if (map == null) return const [];
@@ -123,6 +133,10 @@ List<WebViewEvent> parseWebViewEvents(String raw) {
   if (map['onFinished'] == true) events.add(FinishedEvent(responseId));
   if (map['onOpenExternalURL'] == true) {
     events.add(OpenExternalUrlEvent(_externalUrl(map)!));
+  }
+  if (map['onFailed'] == true) {
+    final reason = map['reason'];
+    events.add(FailedEvent(reason is String ? reason : 'the survey failed'));
   }
   if (map['onClose'] == true) events.add(const CloseEvent());
   return events;
@@ -181,6 +195,7 @@ bool _hasValidShape(Map<String, dynamic> map) {
     'onOpenExternalURL',
     'onFinished',
     'onSurveyRendered',
+    'onFailed',
   ];
   for (final key in boolFlags) {
     final value = map[key];

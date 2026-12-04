@@ -147,6 +147,19 @@ void main() {
     expect(find.byKey(_stub), findsNothing);
   });
 
+  testWidgets('a renderer failure on the page fails the show with its reason', (
+    tester,
+  ) async {
+    final host = await _present(tester);
+    parseWebViewEvents(
+      '{"onFailed":true,"reason":"the survey renderer threw"}',
+    ).forEach(host.onEvent!);
+    await tester.pump();
+
+    expect(_reported, ['survey.failed:the survey renderer threw']);
+    expect(find.byKey(_stub), findsNothing);
+  });
+
   testWidgets('without a Navigator above it the show fails', (tester) async {
     await tester.pumpWidget(
       Directionality(
