@@ -35,7 +35,7 @@ abstract interface class SdkCoreLoading {
 }
 
 /// One copy the manifest names. [url] is relative to the manifest
-/// (`mobile.umd.cjs?v=<sha12>`).
+/// (`mobile-<sha12>.umd.cjs`).
 typedef SdkCoreManifestCopy = ({
   int protocol,
   String version,
