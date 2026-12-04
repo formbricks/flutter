@@ -191,19 +191,24 @@ class Formbricks extends StatefulWidget {
   /// the prior user state, Embedded Data included, first.
   static Future<Result<void, FormbricksError>> setUserId(String userId) async {
     // SDK Core clears Embedded Data when the user changes, and so must the
-    // shell's copy.
-    final current = _savedUserId(await sdkCoreShell.storage.read());
+    // shell's copy. The read starts before the command is queued, so it sees
+    // the user from before this call; the command is queued before the read
+    // finishes, so a call made right after this one still comes after it.
+    final saved = sdkCoreShell.storage.read();
+    final answer = sdkCoreShell.call('setUserId', {'userId': userId});
+    final current = _savedUserId(await saved);
     if (current != null && current != userId) {
       EmbeddedDataStore.instance.clear();
     }
-    return _send('setUserId', {'userId': userId});
+    return _result('setUserId', await answer);
   }
 
   /// Sets a single contact attribute [key] = [value]. Throws
   /// [NotSetupError] before setup.
   ///
-  /// [value] may be a `String`, `num`, or `DateTime` (dates serialize to
-  /// ISO-8601); anything else is `Err(UnsupportedAttributeValueError)`.
+  /// [value] may be a `String`, a finite `num`, or a `DateTime` (dates
+  /// serialize to ISO-8601); anything else is
+  /// `Err(UnsupportedAttributeValueError)`.
   static Future<Result<void, FormbricksError>> setAttribute(
     String key,
     Object value,
@@ -217,12 +222,15 @@ class Formbricks extends StatefulWidget {
     for (final MapEntry(:key, :value) in attributes.entries) {
       if (value is DateTime) {
         values[key] = value.toUtc().toIso8601String();
-      } else if (value is String || value is num) {
+      } else if (value is String || (value is num && value.isFinite)) {
         values[key] = value;
       } else {
         final error = UnsupportedAttributeValueError(
           key,
           value.runtimeType.toString(),
+          message: value is num
+              ? 'Attribute `$key` is $value: numbers must be finite.'
+              : null,
         );
         Logger.error(error.message);
         return Result.err(error);

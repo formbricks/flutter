@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -215,7 +216,28 @@ void main() {
       expect((result as Err).error, isA<UnsupportedAttributeValueError>());
       expect(engine.sentOfType('command'), isEmpty);
     });
+
+    test('NaN and infinity are refused without a command', () async {
+      for (final value in [double.nan, double.infinity]) {
+        final result = await Formbricks.setAttribute('score', value);
+        expect((result as Err).error, isA<UnsupportedAttributeValueError>());
+      }
+      expect(engine.sentOfType('command'), isEmpty);
+    });
   });
+
+  test(
+    'setUserId keeps its place ahead of a call made right after it',
+    () async {
+      unawaited(Formbricks.setUserId('b'));
+      unawaited(Formbricks.track('checkout'));
+      await settle();
+      expect(
+        [for (final c in engine.sentOfType('command')) c['name']],
+        ['setUserId', 'track'],
+      );
+    },
+  );
 
   group('Embedded Data', () {
     test(
