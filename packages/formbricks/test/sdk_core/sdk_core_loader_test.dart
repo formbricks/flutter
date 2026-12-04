@@ -718,6 +718,25 @@ void main() {
     },
   );
 
+  test('a save that fails leaves no temporary file behind', () {
+    const info = (
+      appUrl: 'https://app.test',
+      protocol: 1,
+      version: '1.0.0',
+      sha256: 'abc',
+    );
+    final folder = store.folder(info.appUrl)!;
+    // A folder where the copy goes makes the rename fail.
+    Directory(
+      '${folder.path}/abc.umd.cjs/in-the-way',
+    ).createSync(recursive: true);
+    expect(
+      () => store.saveCopy(info, [1, 2, 3]),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(File('${folder.path}/abc.umd.cjs.tmp').existsSync(), isFalse);
+  });
+
   test('the store lives in the app\'s own folder, as on the native SDKs', () {
     const temp = '/data/user/0/com.example/code_cache';
     expect(

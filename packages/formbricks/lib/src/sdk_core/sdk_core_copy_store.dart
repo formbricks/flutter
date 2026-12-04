@@ -190,9 +190,16 @@ class SdkCoreCopyStore {
   }
 
   void _writeAtomically(File target, List<int> bytes) {
-    File('${target.path}.tmp')
-      ..writeAsBytesSync(bytes, flush: true)
-      ..renameSync(target.path);
+    final temp = File('${target.path}.tmp');
+    try {
+      temp
+        ..writeAsBytesSync(bytes, flush: true)
+        ..renameSync(target.path);
+    } on FileSystemException {
+      // Nothing else removes a `.tmp`, and each hash leaves its own.
+      _remove(temp);
+      rethrow;
+    }
   }
 
   void _removeIn(String appUrl, String name) {
