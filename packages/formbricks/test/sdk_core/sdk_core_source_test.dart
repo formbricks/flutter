@@ -60,4 +60,19 @@ void main() {
       isNull,
     );
   });
+
+  test('reads a mobile-build.json that also names its source commit', () async {
+    const code = '// core';
+    final source = await loadBundledSdkCore(
+      _Bundle({
+        '$folder/mobile.umd.cjs': code,
+        '$folder/mobile-build.json': jsonEncode({
+          'version': '0.0.1',
+          'sha256': sha256Hex(utf8.encode(code)),
+          'commit': 'a' * 40,
+        }),
+      }),
+    );
+    expect(source?.version, '0.0.1');
+  });
 }

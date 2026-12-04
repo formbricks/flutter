@@ -45,7 +45,9 @@ class SdkCoreSource {
 
 /// The copy shipped inside the SDK, `assets/sdk_core/mobile.umd.cjs`, with the
 /// `{version, sha256}` it was published with in `mobile-build.json`. CI checks
-/// the file against that hash (`tool/sdk_core/update_bundled_sdk_core.sh`).
+/// the file against that hash and the recorded source `commit`
+/// (`tool/sdk_core/update_bundled_sdk_core.sh`); the shell reads only the
+/// first two.
 Future<SdkCoreSource?> loadBundledSdkCore([AssetBundle? bundle]) async {
   const folder = 'packages/formbricks/assets/sdk_core';
   final assets = bundle ?? rootBundle;
