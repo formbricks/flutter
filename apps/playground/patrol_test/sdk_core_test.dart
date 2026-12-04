@@ -197,11 +197,14 @@ void main() {
           'the survey is dismissed',
           () => sdkCoreShell.survey.value == null,
         );
+        // The saved workspace already names `survey-once`, so wait for the
+        // display record itself, not just the ID.
         await h.waitUntil(
           'the display is saved',
-          () async =>
-              (await Formbricks.debugStoredConfig())?.contains('survey-once') ??
-              false,
+          () async => _savedDisplayFor(
+            await Formbricks.debugStoredConfig(),
+            'survey-once',
+          ),
         );
 
         // A remount starts SDK Core again from the saved string, so "show
@@ -618,4 +621,17 @@ extension<T> on List<T> {
     }
     return null;
   }
+}
+
+/// Whether SDK Core's saved data holds a display of [surveyId]
+/// (`user.data.displays`, spec section 4).
+bool _savedDisplayFor(String? saved, String surveyId) {
+  if (saved == null) return false;
+  final decoded = jsonDecode(saved);
+  if (decoded is! Map) return false;
+  final user = decoded['user'];
+  final data = user is Map ? user['data'] : null;
+  final displays = data is Map ? data['displays'] : null;
+  return displays is List &&
+      displays.any((d) => d is Map && d['surveyId'] == surveyId);
 }
