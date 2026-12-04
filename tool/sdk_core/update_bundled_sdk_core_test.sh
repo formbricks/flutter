@@ -20,7 +20,7 @@ check() {
   fi
 }
 
-# The fake server: $work/server/routes has "<url> <file>" lines; every URL asked for is logged.
+# The fake server: $work/server/routes has "<url>\t<file>" lines; every URL asked for is logged.
 mkdir -p "$work/server"
 cat >"$work/curl" <<EOF
 #!/usr/bin/env bash
@@ -34,7 +34,7 @@ while (( \$# )); do
   esac
 done
 echo "\$url" >>"$work/server/requests"
-file="\$(awk -v url="\$url" '\$1 == url { print \$2 }' "$work/server/routes")"
+file="\$(awk -F '\t' -v url="\$url" '\$1 == url { print \$2 }' "$work/server/routes")"
 [[ -n "\$file" ]] || exit 22
 cp "\$file" "\$out"
 EOF
@@ -49,7 +49,7 @@ serve() {
   jq -n --arg url "$url" --arg sha256 "$sha256" \
     '{copies: [{protocol: 2, version: "2.0.0", sha256: "0000", url: "x"}, {protocol: 1, version: "1.3.0", sha256: $sha256, url: $url}]}' \
     >"$work/server/manifest.json"
-  printf '%s %s\n%s %s\n' "$manifest_url" "$work/server/manifest.json" "$file_url" "$file" >"$work/server/routes"
+  printf '%s\t%s\n%s\t%s\n' "$manifest_url" "$work/server/manifest.json" "$file_url" "$file" >"$work/server/routes"
   : >"$work/server/requests"
   rm -rf "$work/out"
 }
@@ -85,6 +85,9 @@ check "the written copy passes --check" pass "$(BUNDLED_DIR="$work/out" "$script
 
 serve "$manifest" "$work/server/core.cjs" "/js/sdk/core.cjs" "" "https://app.formbricks.test/js/sdk/core.cjs"
 check "resolves a root-relative url" pass "$(run "$manifest")"
+
+serve "$manifest" "$work/server/core.cjs" "?copy=1" "" "$manifest?copy=1"
+check "keeps the manifest's path for a query-only url" pass "$(run "$manifest")"
 
 serve "$manifest" "$work/server/core.cjs" "mobile.umd.cjs?v=${core_sha:0:12}" "$(printf 'a%.0s' {1..64})" "$file_url"
 check "a hash mismatch fails" fail "$(run "$manifest")"
