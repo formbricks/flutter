@@ -1,20 +1,15 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:formbricks/src/common/appearance.dart';
-import 'package:formbricks/src/common/config.dart';
 import 'package:formbricks/src/common/logger.dart';
-import 'package:formbricks/src/common/setup.dart';
-import 'package:formbricks/src/survey/survey_store.dart';
-import 'package:formbricks/src/types/survey.dart';
+import 'package:formbricks/src/sdk_core/sdk_core_storage.dart';
 import 'package:formbricks/src/widgets/formbricks_widget.dart';
 import 'package:formbricks/src/widgets/survey_webview.dart';
 import 'package:formbricks/src/widgets/webview_event.dart';
 import 'package:formbricks/src/widgets/webview_navigation.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../sdk_core/fakes.dart';
 
 class _StubHost {
   void Function(WebViewEvent)? onEvent;
@@ -32,143 +27,141 @@ class _StubHost {
   }
 }
 
-String _envBody() => jsonEncode({
-  'data': {
-    'expiresAt': '2100-01-01T00:00:00.000',
-    'data': {
-      'surveys': <dynamic>[],
-      'actionClasses': <dynamic>[],
-      'settings': <String, dynamic>{},
-    },
-  },
-});
+const _appUrl = 'https://app.formbricks.com';
+const _engineView = Key('sdk-core-engine');
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  TestShell? shell;
+
   setUp(() {
     SharedPreferences.setMockInitialValues({});
-    FormbricksConfig.resetInstance();
     Logger.resetInstance();
-    SurveyStore.resetInstance();
-    resetSetupForTest();
+    shell = null;
   });
 
-  testWidgets('renders nothing and does not swallow touches when idle', (
+  Widget formbricks({_StubHost? host, FormbricksAppearance? appearance}) =>
+      Formbricks(
+        appUrl: _appUrl,
+        workspaceId: 'wsp_1',
+        appearance: appearance,
+        webViewHostBuilder: (host ?? _StubHost()).build,
+      );
+
+  /// Mounts [child] and plays SDK Core up to `ready`.
+  Future<FakeEngine> mountAndStart(WidgetTester tester, Widget child) async {
+    // Made inside the test, so the shell's futures run in its fake time.
+    final t = shell ??= TestShell();
+    sdkCoreShell = t.shell;
+    await tester.pumpWidget(MaterialApp(home: child));
+    await tester.pump();
+    t.engine.boot();
+    await tester.pump();
+    t.engine.ready();
+    await tester.pump();
+    return t.engine;
+  }
+
+  testWidgets('mounts the engine at 0×0, sets up, and lets touches through', (
     tester,
   ) async {
-    final mock = MockClient((_) async => http.Response(_envBody(), 200));
     var tapped = false;
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Stack(
-          children: [
-            Center(
-              child: ElevatedButton(
-                onPressed: () => tapped = true,
-                child: const Text('behind'),
-              ),
+    final engine = await mountAndStart(
+      tester,
+      Stack(
+        children: [
+          Center(
+            child: ElevatedButton(
+              onPressed: () => tapped = true,
+              child: const Text('behind'),
             ),
-            Formbricks(
-              appUrl: 'https://app.formbricks.com',
-              workspaceId: 'wsp_1',
-              httpClient: mock,
-              startTicker: false,
-            ),
-          ],
-        ),
+          ),
+          formbricks(),
+        ],
       ),
     );
-    await tester.pumpAndSettle();
 
-    expect(find.byType(SurveyWebView), findsNothing);
+    expect(find.byKey(_engineView), findsOneWidget);
+    expect(tester.getSize(find.byKey(_engineView)), Size.zero);
+    final setup = engine.sentOfType('command').single;
+    expect(setup['name'], 'setup');
+    expect(setup['args'], {'appUrl': _appUrl, 'workspaceId': 'wsp_1'});
+
     await tester.tap(find.text('behind'));
     expect(tapped, isTrue);
   });
 
-  testWidgets('renders SurveyWebView when a survey is set', (tester) async {
-    final mock = MockClient((_) async => http.Response(_envBody(), 200));
-    final host = _StubHost();
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Formbricks(
-          appUrl: 'https://app.formbricks.com',
-          workspaceId: 'wsp_1',
-          httpClient: mock,
-          startTicker: false,
-          webViewHostBuilder: host.build,
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    SurveyStore.instance.setSurvey(
-      TSurvey.fromJson({'id': 's1', 'languages': <dynamic>[]}),
-    );
-    await tester.pump(); // host rebuild
-    await tester.pump(); // post-frame _start
-    await tester.pump(); // route push
-
-    expect(find.byType(SurveyWebView), findsOneWidget);
-    expect(find.byKey(const Key('stub-webview')), findsOneWidget);
-  });
-
-  testWidgets('calls setup exactly once on mount (rebuilds do not re-run it)', (
+  testWidgets('shows the survey SDK Core asks for, and ends it once', (
     tester,
   ) async {
-    var envFetches = 0;
-    final mock = MockClient((req) async {
-      if (req.url.path.endsWith('/environment')) envFetches++;
-      return http.Response(_envBody(), 200);
-    });
     final host = _StubHost();
+    final engine = await mountAndStart(tester, formbricks(host: host));
+    engine.fromCore({
+      'type': 'survey.show',
+      'id': 'show-1',
+      'props': {'appUrl': _appUrl, 'survey': <String, Object?>{}},
+    });
+    await tester.pump(); // rebuild
+    await tester.pump(); // post-frame present
+    expect(find.byKey(const Key('stub-webview')), findsOneWidget);
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Formbricks(
-          appUrl: 'https://app.formbricks.com',
-          workspaceId: 'wsp_1',
-          httpClient: mock,
-          startTicker: false,
-          webViewHostBuilder: host.build,
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(envFetches, 1);
-
-    // Force host rebuilds via store changes; initState must not re-run.
-    SurveyStore.instance.setSurvey(
-      TSurvey.fromJson({'id': 's1', 'languages': <dynamic>[]}),
-    );
+    host.onEvent!(const DisplayCreatedEvent());
+    host.onEvent!(const CloseEvent());
     await tester.pump();
-    SurveyStore.instance.resetSurvey();
     await tester.pump();
 
-    expect(envFetches, 1);
+    expect(find.byType(SurveyWebView), findsNothing);
+    expect(engine.sent.where((m) => '${m['type']}'.startsWith('survey.')), [
+      {'type': 'survey.displayCreated', 'id': 'show-1'},
+      {'type': 'survey.closed', 'id': 'show-1'},
+    ]);
+  });
+
+  testWidgets('SDK Core closing the survey takes it off the screen', (
+    tester,
+  ) async {
+    final engine = await mountAndStart(tester, formbricks());
+    engine.fromCore({
+      'type': 'survey.show',
+      'id': 'show-1',
+      'props': {'appUrl': _appUrl, 'survey': <String, Object?>{}},
+    });
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const Key('stub-webview')), findsOneWidget);
+    engine.fromCore({'type': 'survey.close', 'id': 'show-1'});
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const Key('stub-webview')), findsNothing);
+  });
+
+  testWidgets('a remount starts SDK Core again from the saved state', (
+    tester,
+  ) async {
+    final first = await mountAndStart(tester, formbricks());
+    first.fromCore({'type': 'storage.save', 'value': 'user history'});
+
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    await tester.pump();
+    expect(first.sent.last, {'type': 'stop'});
+    expect(find.byKey(_engineView), findsNothing);
+
+    final second = await mountAndStart(tester, formbricks());
+    expect(second, isNot(same(first)));
+    expect(second.sent.first['saved'], 'user history');
+    expect(second.sentOfType('command').single['name'], 'setup');
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(SdkCoreStorage.key), 'user history');
   });
 
   testWidgets('applies the appearance prop before setup runs', (tester) async {
+    sdkCoreShell = TestShell().shell;
     AppearanceState.instance.reset();
     addTearDown(AppearanceState.instance.reset);
-    final mock = MockClient((req) async => http.Response(_envBody(), 200));
-
     await tester.pumpWidget(
-      MaterialApp(
-        home: Formbricks(
-          appUrl: 'https://app.formbricks.com',
-          workspaceId: 'wsp_1',
-          appearance: FormbricksAppearance.dark,
-          httpClient: mock,
-          startTicker: false,
-          webViewHostBuilder: _StubHost().build,
-        ),
-      ),
+      MaterialApp(home: formbricks(appearance: FormbricksAppearance.dark)),
     );
-
     expect(AppearanceState.instance.current, FormbricksAppearance.dark);
-    await tester.pumpAndSettle();
   });
 }

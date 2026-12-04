@@ -1,0 +1,764 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:fake_async/fake_async.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:formbricks/src/common/logger.dart';
+import 'package:formbricks/src/sdk_core/sdk_core_shell.dart';
+import 'package:formbricks/src/sdk_core/sdk_core_source.dart';
+import 'package:formbricks/src/sdk_core/sdk_core_storage.dart';
+import 'package:formbricks/src/sdk_version.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'fakes.dart';
+
+const _appUrl = 'https://app.formbricks.test';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late Object host;
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    Logger.resetInstance();
+    host = Object();
+  });
+
+  /// Mounts [t] and lets its engine boot, without `ready`.
+  FakeEngine boot(TestShell t, FakeAsync async) {
+    t.shell
+      ..appUrl = _appUrl
+      ..mount(host);
+    async.flushMicrotasks();
+    t.engine.boot();
+    async.flushMicrotasks();
+    return t.engine;
+  }
+
+  /// Collects [future]'s answer once it completes.
+  List<SdkCoreAnswer> collect(Future<SdkCoreAnswer> future) {
+    final answers = <SdkCoreAnswer>[];
+    future.then(answers.add);
+    return answers;
+  }
+
+  group('starting', () {
+    test(
+      'sends start with the saved string, then commands only after ready',
+      () {
+        fakeAsync((async) {
+          SharedPreferences.setMockInitialValues({SdkCoreStorage.key: 'saved'});
+          Logger.configure(level: LogLevel.debug);
+          final t = TestShell();
+          final answer = collect(t.shell.call('setup', {'appUrl': _appUrl}));
+          final engine = boot(t, async);
+
+          expect(engine.code, '/* core */');
+          expect(engine.sent, [
+            {
+              'type': 'start',
+              'protocol': 1,
+              'features': <Object?>[],
+              'platform': 'flutter',
+              'sdkVersion': sdkVersion,
+              'saved': 'saved',
+              'logLevel': 'debug',
+              'debug': true,
+            },
+          ]);
+
+          engine.ready();
+          final command = engine.sentOfType('command').single;
+          expect(command['name'], 'setup');
+          expect(command['args'], {'appUrl': _appUrl});
+          expect(t.shell.state, SdkCoreState.ready);
+
+          engine.answerAll();
+          async.flushMicrotasks();
+          expect(answer.single.code, isNull);
+        });
+      },
+    );
+
+    test('the error level starts SDK Core quiet and out of debug mode', () {
+      fakeAsync((async) {
+        final start = boot(TestShell(), async).sent.single;
+        expect(start['logLevel'], 'error');
+        expect(start['debug'], false);
+        expect(start['saved'], isNull);
+      });
+    });
+
+    test('a call waits 10 s for a widget to mount, then ends as not_setup', () {
+      fakeAsync((async) {
+        final t = TestShell();
+        final late = collect(t.shell.call('track', {'code': 'late'}));
+        async.elapse(const Duration(seconds: 9));
+        expect(late, isEmpty);
+        async.elapse(const Duration(seconds: 1));
+        expect(late.single.code, 'not_setup');
+
+        final inTime = collect(t.shell.call('track', {'code': 'in time'}));
+        async.elapse(const Duration(seconds: 9));
+        final engine = boot(t, async)..ready();
+        async.elapse(const Duration(minutes: 1));
+        expect(inTime, isEmpty);
+        expect(engine.sentOfType('command').single['args'], {
+          'code': 'in time',
+        });
+      });
+    });
+
+    test('waiting calls end as not_setup when the last widget unmounts', () {
+      fakeAsync((async) {
+        final t = TestShell();
+        boot(t, async);
+        final waiting = collect(t.shell.call('track', {'code': 'a'}));
+        t.shell.unmount(host);
+        async.flushMicrotasks();
+        expect(waiting.single.code, 'not_setup');
+      });
+    });
+
+    test('keeps the newest 100 waiting calls and drops the oldest', () {
+      fakeAsync((async) {
+        final t = TestShell();
+        final answers = [
+          for (var i = 1; i <= 101; i++)
+            collect(t.shell.call('track', {'code': '$i'})),
+        ];
+        async.flushMicrotasks();
+        expect(answers.first.single.code, SdkCoreAnswer.dropped);
+
+        final engine = boot(t, async)..ready();
+        final codes = [
+          for (final c in engine.sentOfType('command'))
+            (c['args']! as Map)['code'],
+        ];
+        expect(codes.first, '2');
+        expect(codes.last, '101');
+        expect(codes, hasLength(100));
+      });
+    });
+
+    test('replays what SDK Core keeps in memory before the waiting calls', () {
+      fakeAsync((async) {
+        final t = TestShell(
+          onReady: () => [
+            (
+              'setEmbeddedData',
+              {
+                'data': <String, Object?>{'plan': 'pro'},
+              },
+            ),
+          ],
+        );
+        t.shell.call('track', {'code': 'a'});
+        final engine = boot(t, async)..ready();
+        expect(
+          [for (final c in engine.sentOfType('command')) c['name']],
+          ['setEmbeddedData', 'track'],
+        );
+      });
+    });
+
+    test(
+      'logs one info line naming the version, the copy and the protocol',
+      () {
+        fakeAsync((async) {
+          Logger.configure(level: LogLevel.debug);
+          final lines = <String>[];
+          final engine = boot(TestShell(), async);
+          lines.addAll(
+            _captureLogs(
+              () => engine.ready(),
+            ).where((l) => l.contains('[INFO]')),
+          );
+          expect(lines.single, endsWith('SDK Core 9.9.9 (test), protocol 1'));
+        });
+      },
+    );
+  });
+
+  group('reading the saved string', () {
+    TestShell shellWith(SdkCoreStorage storage, _RecordingLoader loader) =>
+        TestShell.from(
+          SdkCoreShell(
+            loader: loader,
+            makeEngine: FakeEngine.new,
+            httpClient: MockClient((_) async => http.Response('', 404)),
+            storage: storage,
+          ),
+        );
+
+    test('a failed read breaks the shell and leaves the copy good', () {
+      fakeAsync((async) {
+        final loader = _RecordingLoader();
+        final t = shellWith(
+          _Storage(() async => throw StateError('no')),
+          loader,
+        );
+        final answer = collect(t.shell.call('track', {'code': 'a'}));
+        boot(t, async);
+        expect(t.shell.state, SdkCoreState.broken);
+        expect(answer.single.code, 'not_setup');
+        async.elapse(const Duration(seconds: 20));
+        expect(loader.failed, isEmpty);
+      });
+    });
+
+    test('the 10 s for ready start once start is sent', () {
+      fakeAsync((async) {
+        final saved = Completer<String?>();
+        final loader = _RecordingLoader();
+        final t = shellWith(_Storage(() => saved.future), loader);
+        final engine = boot(t, async);
+        async.elapse(const Duration(seconds: 9));
+        saved.complete('saved');
+        async.flushMicrotasks();
+        expect(engine.sentOfType('start').single['saved'], 'saved');
+        async.elapse(const Duration(seconds: 9));
+        expect(loader.failed, isEmpty);
+        async.elapse(const Duration(seconds: 1));
+        expect(loader.failed, hasLength(1));
+      });
+    });
+  });
+
+  group('a copy that cannot start', () {
+    void expectBroken(
+      TestShell t,
+      List<SdkCoreAnswer> answer,
+      FakeAsync async,
+    ) {
+      async.flushMicrotasks();
+      expect(t.shell.state, SdkCoreState.broken);
+      expect(answer.single.code, 'not_setup');
+      expect(t.engine.closed, isTrue);
+    }
+
+    test(
+      'no ready within 10 s after the code ran: stop, and every call ends as not_setup',
+      () {
+        fakeAsync((async) {
+          final t = TestShell();
+          final answer = collect(t.shell.call('track', {'code': 'a'}));
+          final engine = boot(t, async);
+          async.elapse(const Duration(seconds: 9));
+          expect(answer, isEmpty);
+          async.elapse(const Duration(seconds: 1));
+          expect(engine.sent.last, {'type': 'stop'});
+          expectBroken(t, answer, async);
+
+          final later = collect(t.shell.call('track', {'code': 'b'}));
+          async.flushMicrotasks();
+          expect(later.single.code, 'not_setup');
+        });
+      },
+    );
+
+    test('the 10 s for ready start only once the code is about to run', () {
+      fakeAsync((async) {
+        final t = TestShell();
+        t.shell.mount(host);
+        async.flushMicrotasks();
+        async.elapse(const Duration(seconds: 8));
+        t.engine.boot();
+        async.elapse(const Duration(seconds: 8));
+        expect(t.shell.state, SdkCoreState.loading);
+      });
+    });
+
+    test('an engine that never comes up is broken without a stop', () {
+      fakeAsync((async) {
+        final t = TestShell();
+        final answer = collect(t.shell.call('track', {'code': 'a'}));
+        t.shell.mount(host);
+        async.flushMicrotasks();
+        async.elapse(const Duration(seconds: 10));
+        expect(t.engine.sent, isEmpty);
+        expectBroken(t, answer, async);
+      });
+    });
+
+    test('another protocol is refused', () {
+      fakeAsync((async) {
+        final t = TestShell();
+        final answer = collect(t.shell.call('track', {'code': 'a'}));
+        boot(t, async).ready(protocol: 2);
+        expect(t.engine.sentOfType('command'), isEmpty);
+        expect(t.engine.sent.last, {'type': 'stop'});
+        expectBroken(t, answer, async);
+      });
+    });
+
+    test(
+      'a throw during start breaks it; a throw after ready is only logged',
+      () {
+        fakeAsync((async) {
+          final t = TestShell();
+          final answer = collect(t.shell.call('track', {'code': 'a'}));
+          boot(t, async).listener!.onThrow('boom');
+          expectBroken(t, answer, async);
+
+          final other = TestShell();
+          final engine = boot(other, async)..ready();
+          engine.listener!.onThrow('later');
+          expect(other.shell.state, SdkCoreState.ready);
+        });
+      },
+    );
+
+    test(
+      'an engine failure breaks it, and the next setup starts a new copy',
+      () {
+        fakeAsync((async) {
+          final t = TestShell();
+          boot(t, async).listener!.onFailure('renderer gone');
+          expect(t.shell.state, SdkCoreState.broken);
+
+          final setup = collect(t.shell.call('setup', {'appUrl': _appUrl}));
+          async.flushMicrotasks();
+          expect(t.engines, hasLength(2));
+          t.engine
+            ..boot()
+            ..ready();
+          async.flushMicrotasks();
+          t.engine.answerAll();
+          async.flushMicrotasks();
+          expect(setup.single.code, isNull);
+        });
+      },
+    );
+  });
+
+  group('the app URL', () {
+    // Mounts without [boot], which sets the app URL by hand.
+    FakeEngine start(TestShell t, FakeAsync async) {
+      t.shell.mount(host);
+      async.flushMicrotasks();
+      t.engine
+        ..boot()
+        ..ready();
+      async.flushMicrotasks();
+      return t.engine;
+    }
+
+    void expectAnswered(FakeEngine engine, String url, FakeAsync async) {
+      engine.fromCore({
+        'type': 'http.request',
+        'id': 'h1',
+        'method': 'GET',
+        'url': '$url/x',
+      });
+      async.flushMicrotasks();
+      expect(engine.sentOfType('http.response').single['status'], 200);
+    }
+
+    final client = MockClient((_) async => http.Response('', 200));
+
+    test(
+      'comes from the first setup SDK Core gets, not one that timed out',
+      () {
+        fakeAsync((async) {
+          final t = TestShell(client: client);
+          t.shell.call('setup', {'appUrl': 'https://a.test'});
+          async.elapse(const Duration(seconds: 10));
+          t.shell.call('setup', {'appUrl': 'https://b.test'});
+          expectAnswered(start(t, async), 'https://b.test', async);
+        });
+      },
+    );
+
+    test('comes from the first setup SDK Core gets, not one dropped', () {
+      fakeAsync((async) {
+        final t = TestShell(client: client);
+        t.shell.call('setup', {'appUrl': 'https://a.test'});
+        for (var i = 0; i < 99; i++) {
+          t.shell.call('track', {'code': '$i'});
+        }
+        t.shell.call('setup', {'appUrl': 'https://b.test'});
+        expectAnswered(start(t, async), 'https://b.test', async);
+      });
+    });
+  });
+
+  group('commands', () {
+    test(
+      'an error answer carries its code and message; unknown ids are ignored',
+      () {
+        fakeAsync((async) {
+          final t = TestShell();
+          final engine = boot(t, async)..ready();
+          final answer = collect(t.shell.call('track', {'code': 'x'}));
+          engine
+            ..fromCore({
+              'type': 'command.result',
+              'id': 'never-sent',
+              'ok': true,
+            })
+            ..fromCore({'type': 'conformance.unknown'})
+            ..fromCore({
+              'type': 'command.result',
+              'id': engine.sentOfType('command').single['id'],
+              'error': {'code': 'invalid_input', 'message': 'no such code'},
+            });
+          async.flushMicrotasks();
+          expect(answer.single.code, 'invalid_input');
+          expect(answer.single.message, 'no such code');
+        });
+      },
+    );
+  });
+
+  group('storage', () {
+    test(
+      'saves and removes in the order sent, and the next start gets the last',
+      () {
+        fakeAsync((async) {
+          final t = TestShell();
+          boot(t, async)
+            ..ready()
+            ..fromCore({'type': 'storage.save', 'value': 'one'})
+            ..fromCore({'type': 'storage.remove'})
+            ..fromCore({'type': 'storage.save', 'value': 'three'});
+          t.shell.unmount(host);
+          async.flushMicrotasks();
+          expect(boot(t, async).sent.single['saved'], 'three');
+
+          t.engine
+            ..ready()
+            ..fromCore({'type': 'storage.remove'});
+          async.flushMicrotasks();
+          String? read = 'not read';
+          t.shell.storage.read().then((value) => read = value);
+          async.flushMicrotasks();
+          expect(read, isNull);
+        });
+      },
+    );
+  });
+
+  group('mounting', () {
+    test(
+      'unmounting stops SDK Core; mounting again starts a new one from the saved string',
+      () {
+        fakeAsync((async) {
+          final t = TestShell();
+          final first = boot(t, async)..ready();
+          first.fromCore({'type': 'storage.save', 'value': 'state'});
+          final inFlight = collect(t.shell.call('track', {'code': 'a'}));
+
+          t.shell.unmount(host);
+          async.flushMicrotasks();
+          expect(first.sent.last, {'type': 'stop'});
+          expect(first.closed, isTrue);
+          expect(t.shell.engine.value, isNull);
+          expect(inFlight.single.code, 'not_setup');
+
+          final waiting = collect(t.shell.call('setup', {'appUrl': _appUrl}));
+          final second = boot(t, async);
+          expect(second, isNot(same(first)));
+          expect(second.sent.single['saved'], 'state');
+          second.ready();
+          expect(second.sentOfType('command').single['name'], 'setup');
+          second.answerAll();
+          async.flushMicrotasks();
+          expect(waiting.single.code, isNull);
+        });
+      },
+    );
+
+    test('a second mounted widget takes over when the hosting one goes', () {
+      fakeAsync((async) {
+        final t = TestShell();
+        final other = Object();
+        boot(t, async).ready();
+        t.shell.mount(other);
+        async.flushMicrotasks();
+        expect(t.engines, hasLength(1));
+
+        t.shell.unmount(host);
+        async.flushMicrotasks();
+        expect(t.shell.host, same(other));
+        expect(t.engines, hasLength(2));
+      });
+    });
+
+    test('messages from an engine that has gone are dropped', () {
+      fakeAsync((async) {
+        final t = TestShell();
+        final first = boot(t, async)..ready();
+        t.shell.unmount(host);
+        async.flushMicrotasks();
+        first.fromCore({'type': 'storage.save', 'value': 'late'});
+        async.flushMicrotasks();
+        String? read = 'not read';
+        t.shell.storage.read().then((value) => read = value);
+        async.flushMicrotasks();
+        expect(read, isNull);
+      });
+    });
+  });
+
+  group('http', () {
+    Map<String, Object?> request(String url) => {
+      'type': 'http.request',
+      'id': 'h1',
+      'method': 'POST',
+      'url': url,
+      'headers': {'x-conformance': 'yes'},
+      'body': 'body ü 😀',
+      'timeoutMs': 10000,
+    };
+
+    test(
+      "answers the app URL's origin with status, lower-case headers and the raw body",
+      () {
+        fakeAsync((async) {
+          late http.Request seen;
+          final t = TestShell(
+            client: MockClient((r) async {
+              seen = r;
+              return http.Response.bytes(
+                utf8.encode(r.body),
+                201,
+                headers: {'X-Conformance': r.headers['x-conformance']!},
+              );
+            }),
+          );
+          final engine = boot(t, async)..ready();
+          engine.fromCore(request('$_appUrl/conformance/echo'));
+          async.flushMicrotasks();
+
+          expect(seen.method, 'POST');
+          expect(engine.sentOfType('http.response').single, {
+            'type': 'http.response',
+            'id': 'h1',
+            'status': 201,
+            'headers': {'x-conformance': 'yes'},
+            'body': 'body ü 😀',
+          });
+        });
+      },
+    );
+
+    test(
+      'refuses any other origin with a network error, without a request',
+      () {
+        fakeAsync((async) {
+          var requests = 0;
+          final t = TestShell(
+            client: MockClient((_) async {
+              requests++;
+              return http.Response('', 200);
+            }),
+          );
+          final engine = boot(t, async)..ready();
+          engine
+            ..fromCore(request('https://other.test/x'))
+            ..fromCore(request('http://app.formbricks.test/x'));
+          async.flushMicrotasks();
+          expect(requests, 0);
+          expect(engine.sentOfType('http.response'), [
+            {'type': 'http.response', 'id': 'h1', 'error': 'network'},
+            {'type': 'http.response', 'id': 'h1', 'error': 'network'},
+          ]);
+        });
+      },
+    );
+
+    test('follows a redirect on the same origin only', () {
+      fakeAsync((async) {
+        final paths = <String>[];
+        final t = TestShell(
+          client: MockClient((r) async {
+            paths.add('${r.url}');
+            return switch (r.url.path) {
+              '/a' => http.Response('', 302, headers: {'location': '/b'}),
+              '/b' => http.Response(
+                '',
+                302,
+                headers: {'location': 'https://other.test/c'},
+              ),
+              _ => http.Response('', 500),
+            };
+          }),
+        );
+        final engine = boot(t, async)..ready();
+        engine.fromCore(request('$_appUrl/a'));
+        async.flushMicrotasks();
+        expect(paths, ['$_appUrl/a', '$_appUrl/b']);
+        expect(engine.sentOfType('http.response').single['status'], 302);
+      });
+    });
+
+    test('a failed request is a network error, and says why', () {
+      fakeAsync((async) {
+        Logger.configure(level: LogLevel.debug);
+        final t = TestShell(
+          client: MockClient((_) async => throw http.ClientException('down')),
+        );
+        final engine = boot(t, async)..ready();
+        final lines = _captureLogs(() {
+          engine.fromCore(request('$_appUrl/x'));
+          async.flushMicrotasks();
+        });
+        expect(engine.sentOfType('http.response').single['error'], 'network');
+        expect(lines.single, endsWith('failed: ClientException: down'));
+      });
+    });
+  });
+
+  group('surveys', () {
+    Map<String, Object?> show(String id, {String appUrl = _appUrl}) => {
+      'type': 'survey.show',
+      'id': id,
+      'props': {'appUrl': appUrl, 'survey': <String, Object?>{}},
+    };
+
+    List<Map<String, Object?>> ends(FakeEngine engine) => engine.sent
+        .where(
+          (m) => m['type'] == 'survey.closed' || m['type'] == 'survey.failed',
+        )
+        .toList();
+
+    test(
+      'shows one survey; a second show is busy; SDK Core closes it once',
+      () {
+        fakeAsync((async) {
+          final t = TestShell();
+          final engine = boot(t, async)..ready();
+          engine
+            ..fromCore(show('s1'))
+            ..fromCore(show('s2'));
+          expect(t.shell.survey.value!.id, 's1');
+          expect(ends(engine), [
+            {'type': 'survey.failed', 'id': 's2', 'reason': 'busy'},
+          ]);
+
+          final open = t.shell.survey.value!;
+          engine.fromCore({'type': 'survey.close', 'id': 's1'});
+          t.shell.reportSurvey(open, 'survey.closed');
+          expect(t.shell.survey.value, isNull);
+          expect(ends(engine).last, {'type': 'survey.closed', 'id': 's1'});
+          expect(ends(engine), hasLength(2));
+
+          engine.fromCore(show('s3'));
+          expect(t.shell.survey.value!.id, 's3');
+        });
+      },
+    );
+
+    test("forwards the page's events, and a failure ends the show", () {
+      fakeAsync((async) {
+        final t = TestShell();
+        final engine = boot(t, async)..ready();
+        engine.fromCore(show('s1'));
+        final open = t.shell.survey.value!;
+        t.shell
+          ..reportSurvey(open, 'survey.displayCreated')
+          ..reportSurvey(open, 'survey.responseCreated', responseId: 'r1')
+          ..reportSurvey(open, 'survey.failed', reason: 'load error')
+          ..reportSurvey(open, 'survey.responseCreated', responseId: 'r2')
+          ..reportSurvey(open, 'survey.finished', responseId: 'r1');
+        expect(engine.sent.where((m) => '${m['type']}'.startsWith('survey.')), [
+          {'type': 'survey.displayCreated', 'id': 's1'},
+          {'type': 'survey.responseCreated', 'id': 's1', 'responseId': 'r1'},
+          {'type': 'survey.failed', 'id': 's1', 'reason': 'load error'},
+          {'type': 'survey.finished', 'id': 's1', 'responseId': 'r1'},
+        ]);
+      });
+    });
+
+    test(
+      'a survey whose appUrl is on another origin fails instead of showing',
+      () {
+        fakeAsync((async) {
+          final t = TestShell();
+          final engine = boot(t, async)..ready();
+          engine.fromCore(show('s1', appUrl: 'https://evil.test'));
+          expect(t.shell.survey.value, isNull);
+          expect(ends(engine).single['type'], 'survey.failed');
+        });
+      },
+    );
+
+    test('an unmount takes the survey down; its late events are dropped', () {
+      fakeAsync((async) {
+        final t = TestShell();
+        final engine = boot(t, async)..ready();
+        engine.fromCore(show('s1'));
+        final open = t.shell.survey.value!;
+        t.shell.unmount(host);
+        async.flushMicrotasks();
+        expect(t.shell.survey.value, isNull);
+        final sentBefore = engine.sent.length;
+        t.shell.reportSurvey(open, 'survey.closed');
+        expect(engine.sent, hasLength(sentBefore));
+      });
+    });
+  });
+
+  test('maps SDK Core log levels onto the Logger', () {
+    fakeAsync((async) {
+      Logger.configure(level: LogLevel.debug);
+      final engine = boot(TestShell(), async)..ready();
+      final lines = _captureLogs(() {
+        for (final level in ['error', 'warn', 'info', 'debug']) {
+          engine.fromCore({'type': 'log', 'level': level, 'message': level});
+        }
+      });
+      expect(lines.map((l) => l.split(' - ')[1].split(' ').last), [
+        '[ERROR]',
+        '[WARN]',
+        '[INFO]',
+        '[DEBUG]',
+      ]);
+    });
+  });
+}
+
+/// The Logger lines [run] printed.
+List<String> _captureLogs(void Function() run) {
+  final lines = <String>[];
+  final previous = debugPrint;
+  debugPrint = (message, {wrapWidth}) => lines.add(message ?? '');
+  try {
+    run();
+  } finally {
+    debugPrint = previous;
+  }
+  return lines;
+}
+
+class _Storage extends SdkCoreStorage {
+  _Storage(this._read);
+
+  final Future<String?> Function() _read;
+
+  @override
+  Future<String?> read() => _read();
+}
+
+/// Picks a downloaded copy and records the ones that failed.
+class _RecordingLoader extends FixedLoader {
+  _RecordingLoader()
+    : super(
+        const SdkCoreSource(
+          code: '/* core */',
+          version: '9.9.9',
+          sha256: 'abc',
+          kind: SdkCoreSourceKind.downloaded,
+        ),
+      );
+
+  final List<SdkCoreSource> failed = [];
+
+  @override
+  void didFail(SdkCoreSource source) => failed.add(source);
+}

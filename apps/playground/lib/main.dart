@@ -131,7 +131,13 @@ class _PlaygroundHomeState extends State<PlaygroundHome> {
       return;
     }
 
-    setState(() => _status = 'connecting...');
+    // The widget runs the SDK, so it mounts before setup is awaited: a call
+    // made with no Formbricks widget on screen waits for one.
+    setState(() {
+      _status = 'connecting...';
+      _connectedAppUrl = appUrl;
+      _connectedWorkspaceId = workspaceId;
+    });
     try {
       final result = await Formbricks.setup(
         appUrl: appUrl,
@@ -143,8 +149,6 @@ class _PlaygroundHomeState extends State<PlaygroundHome> {
         switch (result) {
           case Ok():
             _connected = true;
-            _connectedAppUrl = appUrl;
-            _connectedWorkspaceId = workspaceId;
             _status = _statusConnected;
           case Err(:final error):
             _status = 'setup error: ${error.code.wire}: ${error.message}';
@@ -185,9 +189,8 @@ class _PlaygroundHomeState extends State<PlaygroundHome> {
 
   /// Runs an identity command and reports the result in a snackbar.
   ///
-  /// The user-update queue debounces the backend call ~500 ms after the last
-  /// identity/attribute change, so an `ok` here means the command was accepted,
-  /// not that the network round-trip has finished.
+  /// An `ok` here means the SDK accepted the command, not that the server has
+  /// the change yet.
   Future<void> _runAction(
     BuildContext context,
     String action,
@@ -460,7 +463,7 @@ class _PlaygroundHomeState extends State<PlaygroundHome> {
                 const SizedBox(height: 12),
                 FilledButton(
                   key: kTrackButtonKey,
-                  onPressed: () => _track(context),
+                  onPressed: _connected ? () => _track(context) : null,
                   child: const Text('Trigger Code Action'),
                 ),
                 if (_lastTrack != null) ...[
@@ -486,11 +489,10 @@ class _PlaygroundHomeState extends State<PlaygroundHome> {
                 ),
                 const SizedBox(height: 12),
 
-                // Mounted once connected so triggered surveys can render
-                // against the connected workspace.
-                if (_connected)
+                if (_connectedAppUrl case final appUrl?)
                   Formbricks(
-                    appUrl: _connectedAppUrl!,
+                    key: ValueKey('$appUrl $_connectedWorkspaceId'),
+                    appUrl: appUrl,
                     workspaceId: _connectedWorkspaceId!,
                     logLevel: LogLevel.debug,
                   ),

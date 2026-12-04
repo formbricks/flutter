@@ -47,8 +47,8 @@ void main() {
         matching: find.byType(FilledButton),
       ),
     );
-    // Not connected (no --dart-define credentials) → command would throw
-    // NotSetupError, so the button is gated off.
+    // Not connected (no --dart-define credentials), so the button is gated
+    // off.
     expect(logoutButton.onPressed, isNull);
   });
 
@@ -68,19 +68,14 @@ void main() {
     }
   });
 
-  testWidgets('tapping Trigger Code Action calls the wired SDK track', (
+  testWidgets('Trigger Code Action is disabled until connected', (
     tester,
   ) async {
     await tester.pumpWidget(const PlaygroundApp());
 
-    // The appearance buttons push the trigger below the test viewport.
-    await tester.ensureVisible(find.text('Trigger Code Action'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Trigger Code Action'));
-    await tester.pumpAndSettle();
-
-    expect(find.textContaining('not wired to the SDK yet'), findsNothing);
-    expect(find.textContaining("track('code')"), findsWidgets);
+    // Without a connection, track would wait for a Formbricks widget forever.
+    final track = tester.widget<FilledButton>(find.byKey(kTrackButtonKey));
+    expect(track.onPressed, isNull);
   });
 
   testWidgets('identity inputs are editable and default to plan = pro', (

@@ -48,11 +48,12 @@ jobs:
           persist-credentials: false
 
       # The tag is the version. main keeps the 0.0.0-dev placeholder, so the
-      # version only ever exists in this run.
+      # version only ever exists in this run. sdk_version.dart is what the SDK
+      # reports to SDK Core as `start.sdkVersion`.
       - name: Set the version from the tag
         env:
           TAG: ${{ github.ref_name }}
-        run: tool/release/set_version_from_tag.sh "$TAG" "$PACKAGE_DIR/pubspec.yaml"
+        run: tool/release/set_version_from_tag.sh "$TAG" "$PACKAGE_DIR/pubspec.yaml" "$PACKAGE_DIR/lib/src/sdk_version.dart"
 
       # Also fails when the tag has no GitHub release.
       - name: Check the GitHub release's pre-release flag
@@ -126,6 +127,7 @@ jobs:
           path: |
             ${{ env.PACKAGE_DIR }}/pubspec.yaml
             ${{ env.PACKAGE_DIR }}/CHANGELOG.md
+            ${{ env.PACKAGE_DIR }}/lib/src/sdk_version.dart
           if-no-files-found: error
           retention-days: 1
 
@@ -163,7 +165,7 @@ jobs:
             echo "::notice::$PACKAGE $TAG is already on pub.dev; skipping the publish."
           fi
 
-      # The versioned pubspec and the changelog the build job validated.
+      # The versioned pubspec, version file and changelog the build job validated.
       - name: Get the release files
         if: steps.registry.outputs.status == 'missing'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

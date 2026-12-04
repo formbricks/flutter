@@ -63,13 +63,14 @@ await Formbricks.setLanguage('de');
 await Formbricks.logout();
 ```
 
-All static methods are sequenced through an internal command queue, so calls
-run in submission order (a `setUserId` followed by `setAttribute` can't race).
-Each returns a `Future<Result<void, FormbricksError>>`.
+All static methods run in submission order (a `setUserId` followed by
+`setAttribute` can't race). Each returns a `Future<Result<void, FormbricksError>>`.
 
-> Prefer to initialize before any UI mounts? Call `Formbricks.setup(...)`
-> directly (see below) — the widget still needs to be in the tree to render
-> surveys, but it won't re-run setup (setup is idempotent).
+The widget runs the SDK: while it is mounted, the SDK's shared targeting code
+(SDK Core) runs in a 0×0 WebView inside it. Calls made before it mounts,
+`Formbricks.setup(...)` included, wait until it does, so don't `await` one
+before the widget is in the tree. Unmounting the widget stops SDK Core;
+mounting it again picks up the saved user state and survey history.
 
 ## Public API
 
@@ -141,8 +142,7 @@ try {
     case Ok():
     // SDK is ready.
     case Err(:final error):
-    // Invalid input, or a sync failure refreshing an existing cached config —
-    // error.message explains. SetupCooldownError means a retry is suppressed.
+    // Invalid input — error.message explains.
   }
 } on FormbricksSetupError {
   // First-setup network/auth failure — the SDK enters a 10-minute cooldown.
@@ -150,20 +150,30 @@ try {
 ```
 
 - **Returns `Err`** for invalid input (missing or non-`http(s)` `appUrl` /
-  `workspaceId`) and for a workspace/user sync failure when refreshing an
-  existing cached config.
+  `workspaceId`).
 - **Throws `FormbricksSetupError`** when the _first_ setup attempt fails on the
-  network/auth. The SDK then enters a 10-minute error cooldown.
-- **Returns `Err(SetupCooldownError)`** for any `setup` call made _within_ that
-  cooldown window — the SDK stays inert (no network call) and `error.retryAt`
-  says when it will try again.
+  network/auth. The SDK then enters a 10-minute error cooldown, during which
+  `setup` completes without trying again and no survey shows.
 
-`setup` is idempotent (a second successful call is a no-op), runs through the
-command queue, and installs a lifecycle-aware expiry ticker that refreshes
-workspace and user state and pauses while the app is backgrounded.
+`setup` is idempotent (a second successful call is a no-op), and the SDK
+refreshes the workspace and user state when they expire.
 
-Set `logLevel: LogLevel.debug` to see the SDK's `🧱 Formbricks - …` trace; the
-default level is `error`. Logs never contain attribute values or other PII.
+If SDK Core can't start in the WebView within 10 seconds, the SDK logs one
+error, no survey shows, and calls end with `NotSetupError` until the next
+`setup` tries again. Your app keeps running.
+
+Set `logLevel: LogLevel.debug` to see the SDK's `🧱 Formbricks - …` trace,
+which starts with the SDK Core version it runs; the default level is `error`. Logs never contain attribute values or other PII.
+
+### How the SDK updates its targeting code
+
+On start the SDK reads `<appUrl>/js/sdk/mobile.json` from your Formbricks
+server, downloads the SDK Core copy it names, checks its SHA-256 and keeps it
+in the SDK's own folder inside your app's sandbox. A targeting fix on the
+server reaches your app without an app release. If the download fails, fails
+its check, or the copy doesn't start, the copy bundled inside the SDK runs
+instead, so an offline first start or an older server still works. Nothing is
+downloaded from anywhere but your `appUrl`.
 
 ## Storage & privacy
 
