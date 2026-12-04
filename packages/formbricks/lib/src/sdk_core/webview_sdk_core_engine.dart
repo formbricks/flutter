@@ -18,8 +18,9 @@ import 'sdk_core_engine.dart';
 /// Android. Off screen, WebKit slows timers 2× to 100× (ENG-7685), and SDK
 /// Core relies on them, so the WebView must be mounted.
 ///
-/// - The page is blank with the CSP `default-src 'none'`: nothing loads into
-///   it and `fetch` is refused. It follows no navigation.
+/// - The page is blank with the CSP `default-src 'none'; form-action 'none';
+///   base-uri 'none'`: nothing loads into it, `fetch` is refused and no form
+///   or `<base>` can point anywhere. It follows no navigation.
 /// - SDK Core goes in with one `runJavaScript`. It reaches the shell through a
 ///   JavaScript channel; the shell reaches it by calling one global. Each frame
 ///   starts with a character saying what it carries: `m` a message, `e` a
@@ -35,7 +36,8 @@ class WebViewSdkCoreEngine implements SdkCoreEngine {
 
   static const String _page =
       '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" '
-      "content=\"default-src 'none'\"></head><body></body></html>";
+      "content=\"default-src 'none'; form-action 'none'; base-uri 'none'\">"
+      '</head><body></body></html>';
   static const String _channel = 'formbricksSdkCoreHost';
   static const String _deliver = '__formbricksSdkCoreDeliver';
   static const String _loaded = 'formbricks-sdk-core-loaded';
