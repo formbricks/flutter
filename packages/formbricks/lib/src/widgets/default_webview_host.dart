@@ -3,8 +3,9 @@
 // Real `webview_flutter` controller wiring. Excluded from coverage because it
 // instantiates a platform `WebViewController` (platform channels) that cannot
 // run under `flutter test`; the decision logic it calls (parseWebViewEvents,
-// decideNavigation, openExternalUrl) is unit-tested in isolation, and the
-// widget state machine is tested with an injected stub host.
+// decideNavigation, openExternalUrl) is unit-tested in isolation,
+// [hardenAndLoad] is tested with a mocked controller, and the widget state
+// machine is tested with an injected stub host.
 library;
 
 import 'dart:async';
