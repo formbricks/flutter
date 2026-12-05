@@ -117,8 +117,9 @@ class _DefaultWebViewHostState extends State<_DefaultWebViewHost> {
     //     is blocked in place.
     //   * Android file/content access explicitly disabled (platform default is
     //     `true` on API < 30).
-    //   * Cache + local storage cleared before load so nothing persists beyond
-    //     the survey lifetime.
+    //   * Cache and local storage are NOT cleared: on Android both calls are
+    //     app-wide and on iOS they hit the shared default store, so they would
+    //     wipe the host app's own WebView data.
     //   * No `baseUrl`: the injected document gets an opaque origin and is not
     //     granted the workspace's first-party storage/cookies.
     // The Formbricks bridge only receives lifecycle JSON parsed by
@@ -162,7 +163,7 @@ class _DefaultWebViewHostState extends State<_DefaultWebViewHost> {
       );
 
     unawaited(
-      _hardenAndLoad(
+      hardenAndLoad(
         _controller,
         widget.html,
         onError: widget.onLoadError,
@@ -174,7 +175,10 @@ class _DefaultWebViewHostState extends State<_DefaultWebViewHost> {
   Widget build(BuildContext context) => WebViewWidget(controller: _controller);
 }
 
-Future<void> _hardenAndLoad(
+/// Applies the WebView hardening, then loads [html]. Calls [onError] if any
+/// step throws.
+@visibleForTesting
+Future<void> hardenAndLoad(
   WebViewController controller,
   String html, {
   VoidCallback? onError,
@@ -185,8 +189,6 @@ Future<void> _hardenAndLoad(
       await platform.setAllowFileAccess(false);
       await platform.setAllowContentAccess(false);
     }
-    await controller.clearCache();
-    await controller.clearLocalStorage();
     await controller.loadHtmlString(html);
   } catch (e, stackTrace) {
     Logger.error('Failed to initialize survey WebView: $e\n$stackTrace');
