@@ -85,8 +85,8 @@ Each returns a `Future<Result<void, FormbricksError>>`.
 | `Formbricks.setAppearance(FormbricksAppearance)`    | Surveys render `light` (default), `dark`, or `system`. See Dark mode.    |
 | `Formbricks.logout()`                               | Reset to an anonymous session.                                           |
 
-`setUserId('')` returns an error and changes nothing, so an identified user
-stays identified. Call `logout()` to clear the user.
+`setUserId('')` (or a whitespace-only id) returns an error and changes nothing,
+so an identified user stays identified. Call `logout()` to clear the user.
 
 Attribute keys must be lowercase letters, numbers, and underscores, and start
 with a letter. `DateTime` values are sent as UTC ISO-8601 strings; numbers stay

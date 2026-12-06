@@ -162,12 +162,33 @@ void main() {
 
         final result = await setUserId('', config: config, queue: queue);
 
-        expect(result.isErr, isTrue);
+        expect(result, isA<Err<void, FormbricksError>>());
         expect(
           (result as Err<void, FormbricksError>).error,
           isA<MissingFieldError>(),
         );
         expect(config.get().user.data.userId, isNull);
+        expect(queue.isEmpty, isTrue);
+      },
+    );
+
+    test(
+      'whitespace-only when one set → MissingFieldError, user kept',
+      () async {
+        final config = await _seed(userId: 'u1');
+        final queue = UpdateQueue.instance
+          ..configOverride = config
+          ..apiClientOverride = _noopApi();
+
+        final result = await setUserId('   ', config: config, queue: queue);
+
+        expect(result, isA<Err<void, FormbricksError>>());
+        expect(
+          (result as Err<void, FormbricksError>).error,
+          isA<MissingFieldError>(),
+        );
+        expect(config.get().user.data.userId, 'u1');
+        expect(config.get().user.data.segments, ['seg_1']);
         expect(queue.isEmpty, isTrue);
       },
     );

@@ -148,7 +148,7 @@ class Formbricks extends StatefulWidget {
   /// Identifies the current contact as [userId] (`checkSetup: true`).
   ///
   /// Idempotent for the already-set value; switching to a different id resets
-  /// the prior user state first. An empty [userId] returns
+  /// the prior user state first. An empty or whitespace-only [userId] returns
   /// `Err(MissingFieldError)` and changes nothing; use [logout] to clear the
   /// user. The backend sync runs from the debounced update queue, so this
   /// resolves before the network call completes.
