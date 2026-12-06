@@ -16,6 +16,8 @@ import 'update_queue.dart';
 
 /// Identifies the current contact as [userId].
 ///
+/// - Empty [userId] → `Err(MissingFieldError)` and nothing changes, so an
+///   identified user stays identified. Use [logout] to clear the user.
 /// - Same value already set → idempotent `Ok` no-op.
 /// - A *different* userId already set → [tearDown] the previous user state
 ///   first, then queue the new id.
@@ -30,6 +32,18 @@ Future<Result<void, FormbricksError>> setUserId(
 }) async {
   final cfg = config ?? FormbricksConfig.instance;
   final q = queue ?? UpdateQueue.instance;
+
+  // Validate before touching any state: an empty id is not an identity, and
+  // treating it as a switch would tear down (log out) the current user and
+  // then identify no one.
+  if (userId.isEmpty) {
+    final error = MissingFieldError(
+      'userId',
+      message: 'userId must not be empty. Call logout() to clear the user.',
+    );
+    Logger.error(error.message);
+    return Result.err(error);
+  }
 
   final currentUserId = cfg.get().user.data.userId;
 

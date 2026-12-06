@@ -4,7 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:formbricks/src/common/api_client.dart';
 import 'package:formbricks/src/common/config.dart';
 import 'package:formbricks/src/common/logger.dart';
+import 'package:formbricks/src/common/result.dart';
 import 'package:formbricks/src/survey/embedded_data.dart';
+import 'package:formbricks/src/types/errors.dart';
 import 'package:formbricks/src/user/update_queue.dart';
 import 'package:formbricks/src/user/user.dart';
 import 'package:http/http.dart' as http;
@@ -122,6 +124,53 @@ void main() {
       expect(result.isOk, isTrue);
       expect(queue.pendingUserId, 'u1');
     });
+
+    test(
+      'empty string when one set → MissingFieldError, user kept, nothing queued',
+      () async {
+        final config = await _seed(userId: 'u1');
+        final queue = UpdateQueue.instance
+          ..configOverride = config
+          ..apiClientOverride = _noopApi();
+        EmbeddedDataStore.instance
+          ..clear()
+          ..set({'plan': 'pro'});
+        addTearDown(EmbeddedDataStore.instance.clear);
+
+        final result = await setUserId('', config: config, queue: queue);
+
+        expect(result, isA<Err<void, FormbricksError>>());
+        final error = (result as Err<void, FormbricksError>).error;
+        expect(error, isA<MissingFieldError>());
+        expect((error as MissingFieldError).field, 'userId');
+        // No teardown: the identified user, their segments and the Embedded
+        // Data bag all survive.
+        expect(config.get().user.data.userId, 'u1');
+        expect(config.get().user.data.segments, ['seg_1']);
+        expect(EmbeddedDataStore.instance.snapshot(), {'plan': 'pro'});
+        expect(queue.isEmpty, isTrue);
+      },
+    );
+
+    test(
+      'empty string from anonymous → MissingFieldError, nothing queued',
+      () async {
+        final config = await _seed();
+        final queue = UpdateQueue.instance
+          ..configOverride = config
+          ..apiClientOverride = _noopApi();
+
+        final result = await setUserId('', config: config, queue: queue);
+
+        expect(result.isErr, isTrue);
+        expect(
+          (result as Err<void, FormbricksError>).error,
+          isA<MissingFieldError>(),
+        );
+        expect(config.get().user.data.userId, isNull);
+        expect(queue.isEmpty, isTrue);
+      },
+    );
   });
 
   group('logout', () {
