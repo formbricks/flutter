@@ -342,17 +342,22 @@ class SdkCoreShell {
   String get _within => ' within ${timeout.inSeconds} s';
 
   // The time for `ready` starts again once `start` is sent, so a slow read
-  // never counts against the copy. A failed read is the shell's failure, not
-  // the copy's.
+  // never counts against the copy. A failed or stuck read is the shell's
+  // failure, not the copy's.
   Future<void> _sendStart(int generation, void Function() noReady) async {
+    void readFailed(String reason) {
+      final source = _source;
+      if (source != null) loader.didStop(source);
+      _breakDown('Could not read the saved SDK state: $reason');
+    }
+
+    _arm(generation, () => readFailed('no answer$_within'));
     final String? saved;
     try {
       saved = await storage.read();
     } catch (error) {
       if (generation == _generation && _state == SdkCoreState.loading) {
-        final source = _source;
-        if (source != null) loader.didStop(source);
-        _breakDown('Could not read the saved SDK state: $error');
+        readFailed('$error');
       }
       return;
     }

@@ -227,6 +227,25 @@ void main() {
         expect(loader.failed, hasLength(1));
       });
     });
+
+    test(
+      'a read with no answer within 10 s breaks the shell, not the copy',
+      () {
+        fakeAsync((async) {
+          final loader = _RecordingLoader();
+          final t = shellWith(
+            _Storage(() => Completer<String?>().future),
+            loader,
+          );
+          final answer = collect(t.shell.call('track', {'code': 'a'}));
+          boot(t, async);
+          async.elapse(const Duration(seconds: 10));
+          expect(t.shell.state, SdkCoreState.broken);
+          expect(answer.single.code, 'not_setup');
+          expect(loader.failed, isEmpty);
+        });
+      },
+    );
   });
 
   group('a copy that cannot start', () {
