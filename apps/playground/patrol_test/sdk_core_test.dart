@@ -113,7 +113,8 @@ void main() {
       );
 
       // 8. and 9. A copy that never sends `ready`: calls end as not_setup
-      // within 11 s.
+      // within 15 s. The clock starts at the remount, so it also counts the
+      // page load; the 10 s ready limit starts only once the code runs.
       await Formbricks.debugClearStoredConfig();
       await h.remount();
       await h.outcome(Formbricks.track('conformance:arm:never-ready'));
@@ -126,7 +127,7 @@ void main() {
       h.harnessCheck(
         'queue.notSetup',
         outcomes.every((o) => o is NotSetupError) &&
-            took < const Duration(seconds: 11),
+            took < const Duration(seconds: 15),
         '$outcomes after ${took.inMilliseconds} ms',
       );
       await Formbricks.debugClearStoredConfig();
