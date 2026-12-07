@@ -98,6 +98,8 @@ class _Call {
 ///   10 s, speaks another protocol or fails once its code runs gives way to
 ///   the bundled copy in the same session; the Loader deletes it and marks its
 ///   hash bad.
+/// - The engine gets 30 s to come up (a cold WebView can take several seconds
+///   to load its page), and the copy then 10 s to send `ready`.
 /// - An engine that fails before the code runs, a saved string that can't be
 ///   read, or the bundled copy failing breaks the shell: one error is logged,
 ///   every waiting call ends as `not_setup`, no survey shows, and the next
@@ -112,6 +114,7 @@ class SdkCoreShell {
     SdkCoreStorage? storage,
     this.onReady,
     this.timeout = const Duration(seconds: 10),
+    this.pageLoadTimeout = const Duration(seconds: 30),
   }) : storage = storage ?? SdkCoreStorage();
 
   /// Picks the copy to run, and hears how it went.
@@ -129,8 +132,11 @@ class SdkCoreShell {
   /// Commands to replay after each `ready`; their answers are ignored.
   final List<(String, Map<String, Object?>)> Function()? onReady;
 
-  /// How long the engine gets to come up, and SDK Core then to send `ready`.
+  /// How long SDK Core gets to send `ready` once its code runs.
   final Duration timeout;
+
+  /// How long the engine gets to come up before the code runs.
+  final Duration pageLoadTimeout;
 
   /// The engine the hosting widget mounts, while one runs.
   final ValueNotifier<SdkCoreEngine?> engine = ValueNotifier(null);
@@ -306,10 +312,14 @@ class SdkCoreShell {
 
     void noReady() {
       _post({'type': 'stop'});
-      _copyFailed('$name sent no ready$_within');
+      _copyFailed('$name sent no ready${_within(timeout)}');
     }
 
-    _arm(generation, () => _breakDown('The engine did not start$_within'));
+    _arm(
+      generation,
+      pageLoadTimeout,
+      () => _breakDown('The engine did not start${_within(pageLoadTimeout)}'),
+    );
     created.start(
       source.code,
       SdkCoreEngineListener(
@@ -319,7 +329,7 @@ class SdkCoreShell {
         onCodeWillRun: () => ifCurrent(() {
           loader.willStart(source);
           _codeIsRunning = true;
-          _arm(generation, noReady);
+          _arm(generation, timeout, noReady);
         }),
         onStarted: () =>
             ifCurrent(() => unawaited(_sendStart(generation, noReady))),
@@ -339,7 +349,7 @@ class SdkCoreShell {
     );
   }
 
-  String get _within => ' within ${timeout.inSeconds} s';
+  String _within(Duration limit) => ' within ${limit.inSeconds} s';
 
   // The time for `ready` starts again once `start` is sent, so a slow read
   // never counts against the copy. A failed or stuck read is the shell's
@@ -351,7 +361,7 @@ class SdkCoreShell {
       _breakDown('Could not read the saved SDK state: $reason');
     }
 
-    _arm(generation, () => readFailed('no answer$_within'));
+    _arm(generation, timeout, () => readFailed('no answer${_within(timeout)}'));
     final String? saved;
     try {
       saved = await storage.read();
@@ -363,13 +373,13 @@ class SdkCoreShell {
     }
     if (generation == _generation && _state == SdkCoreState.loading) {
       _post(_startMessage(saved));
-      _arm(generation, noReady);
+      _arm(generation, timeout, noReady);
     }
   }
 
-  void _arm(int generation, void Function() onTimeout) {
+  void _arm(int generation, Duration after, void Function() onTimeout) {
     _timer?.cancel();
-    _timer = Timer(timeout, () {
+    _timer = Timer(after, () {
       if (generation == _generation && _state == SdkCoreState.loading) {
         onTimeout();
       }

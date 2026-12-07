@@ -292,15 +292,34 @@ void main() {
       });
     });
 
-    test('an engine that never comes up is broken without a stop', () {
+    test('an engine that never comes up in 30 s is broken without a stop', () {
       fakeAsync((async) {
         final t = TestShell();
         final answer = collect(t.shell.call('track', {'code': 'a'}));
         t.shell.mount(host);
         async.flushMicrotasks();
-        async.elapse(const Duration(seconds: 10));
+        async.elapse(const Duration(seconds: 29));
+        expect(t.shell.state, SdkCoreState.loading);
+        async.elapse(const Duration(seconds: 1));
         expect(t.engine.sent, isEmpty);
         expectBroken(t, answer, async);
+      });
+    });
+
+    test('a slow page load (a cold WebView) still starts SDK Core', () {
+      fakeAsync((async) {
+        final t = TestShell();
+        final answer = collect(t.shell.call('track', {'code': 'a'}));
+        t.shell.mount(host);
+        async.flushMicrotasks();
+        async.elapse(const Duration(seconds: 20));
+        t.engine.boot();
+        async.flushMicrotasks();
+        t.engine.ready();
+        async.flushMicrotasks();
+        expect(t.shell.state, SdkCoreState.ready);
+        expect(t.engine.sentOfType('command').single['args'], {'code': 'a'});
+        expect(answer, isEmpty);
       });
     });
 
