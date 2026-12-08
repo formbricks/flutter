@@ -156,9 +156,11 @@ class SdkCoreShell {
   bool _appUrlFromSetup = false;
   bool _setupSent = false;
 
-  // The last `setup` SDK Core got. A widget that takes over as host sent its
-  // own `setup` to the engine before it, so the new engine gets this one.
+  // The last `setup` SDK Core got. A widget that takes over as host, or an
+  // engine started again, gets no `setup` of its own: it went to the engine
+  // before. Then the next `ready` sends this one first.
   Map<String, Object?>? _lastSetup;
+  bool _setUpAgain = false;
 
   // A `logout` SDK Core took but never answered before its engine went: the
   // next engine gets it again, or the next start would bring the user back.
@@ -214,6 +216,7 @@ class SdkCoreShell {
     // can't be rebuilt while the tree is locked.
     scheduleMicrotask(() {
       _stop();
+      _setUpAgain = host != null;
       if (host != null) return unawaited(_load());
       if (_resendLogout || _hasLogout(_waiting)) _forgetSavedState();
       _failWaiting('No Formbricks widget is mounted');
@@ -452,6 +455,7 @@ class SdkCoreShell {
     if (!_mayRestart) return _breakDown(failure);
     _mayRestart = false;
     Logger.error('$failure. SDK Core starts again.');
+    _setUpAgain = true;
     if (_hasLogout(_inFlight.values)) _resendLogout = true;
     _tearDown();
     _failInFlight(failure);
@@ -599,9 +603,10 @@ class SdkCoreShell {
     _state = SdkCoreState.ready;
     Logger.info('SDK Core $version ($kind), protocol $sdkCoreProtocol');
     if (source != null) loader.didStart(source);
-    final setupWaits = _waiting.any((call) => call.name == 'setup');
+    final setUp = _setUpAgain && !_waiting.any((call) => call.name == 'setup');
+    _setUpAgain = false;
     final replay = [
-      if (_lastSetup case final setup? when !setupWaits) ('setup', setup),
+      if (_lastSetup case final setup? when setUp) ('setup', setup),
       if (_resendLogout) ('logout', const <String, Object?>{}),
       ...?onReady?.call(),
     ];
