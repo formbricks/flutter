@@ -76,6 +76,14 @@ class WebViewSdkCoreEngine implements SdkCoreEngine {
           onPageFinished: (_) {
             if (!pageLoaded.isCompleted) pageLoaded.complete();
           },
+          // iOS ends a hidden WebView's process to get memory back, and SDK
+          // Core goes with it; this is the only place WebKit says so.
+          onWebResourceError: (error) {
+            if (error.errorType ==
+                WebResourceErrorType.webContentProcessTerminated) {
+              _fail('its content process ended');
+            }
+          },
         ),
       );
       await _controller.loadHtmlString(_page);
@@ -128,7 +136,9 @@ class WebViewSdkCoreEngine implements SdkCoreEngine {
       'm$json',
     ).replaceAll('\u2028', r'\u2028').replaceAll('\u2029', r'\u2029');
     unawaited(
-      _controller.runJavaScript('$_deliver($frame);').catchError((Object _) {}),
+      _controller.runJavaScript('$_deliver($frame);').catchError((Object e) {
+        _fail('the WebView failed: $e');
+      }),
     );
   }
 

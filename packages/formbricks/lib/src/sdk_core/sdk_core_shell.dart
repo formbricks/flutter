@@ -129,7 +129,8 @@ class SdkCoreShell {
   /// The saved string.
   final SdkCoreStorage storage;
 
-  /// Commands to replay after each `ready`; their answers are ignored.
+  /// Commands to replay after each `ready`, behind the shell's own `setup`
+  /// and `logout`; their answers are ignored.
   final List<(String, Map<String, Object?>)> Function()? onReady;
 
   /// How long SDK Core gets to send `ready` once its code runs.
@@ -155,6 +156,17 @@ class SdkCoreShell {
   bool _appUrlFromSetup = false;
   bool _setupSent = false;
 
+  // The last `setup` SDK Core got. A widget that takes over as host sent its
+  // own `setup` to the engine before it, so the new engine gets this one.
+  Map<String, Object?>? _lastSetup;
+
+  // A `logout` SDK Core took but never answered before its engine went: the
+  // next engine gets it again, or the next start would bring the user back.
+  bool _resendLogout = false;
+
+  // An engine that dies after `ready` starts again once per load.
+  bool _mayRestart = true;
+
   static const Duration _noWidgetWait = Duration(seconds: 10);
 
   SdkCoreState _state = SdkCoreState.idle;
@@ -175,6 +187,9 @@ class SdkCoreShell {
 
   /// Where the shell is.
   SdkCoreState get state => _state;
+
+  /// Whether calls wait for SDK Core to be ready.
+  bool get hasWaitingCalls => _waiting.isNotEmpty;
 
   /// The widget that hosts the engine and shows surveys: the first mounted.
   Object? get host => _hosts.firstOrNull;
@@ -200,6 +215,7 @@ class SdkCoreShell {
     scheduleMicrotask(() {
       _stop();
       if (host != null) return unawaited(_load());
+      if (_resendLogout || _hasLogout(_waiting)) _forgetSavedState();
       _failWaiting('No Formbricks widget is mounted');
     });
   }
@@ -220,6 +236,9 @@ class SdkCoreShell {
       if (_state == SdkCoreState.broken) unawaited(_load());
     }
     switch (_state) {
+      case SdkCoreState.broken when name == 'logout':
+        _forgetSavedState();
+        call.finish(const SdkCoreAnswer.ok());
       case SdkCoreState.broken:
         call.finish(
           const SdkCoreAnswer.error('not_setup', "SDK Core didn't load"),
@@ -231,6 +250,10 @@ class SdkCoreShell {
         if (host == null) {
           call.noWidget = Timer(_noWidgetWait, () {
             if (host == null && _waiting.remove(call)) {
+              if (name == 'logout') {
+                _forgetSavedState();
+                return call.finish(const SdkCoreAnswer.ok());
+              }
               call.finish(
                 const SdkCoreAnswer.error(
                   'not_setup',
@@ -287,6 +310,7 @@ class SdkCoreShell {
       return;
     }
     _state = SdkCoreState.loading;
+    _mayRestart = true;
     final source = await loader.pickCopy(appUrl);
     if (generation == _generation) _run(source);
   }
@@ -340,11 +364,11 @@ class SdkCoreShell {
               : Logger.error('SDK Core threw: $message'),
         ),
         // Before the code ran it is the engine's failure, not the copy's.
-        onFailure: (reason) => ifCurrent(
-          () => _state == SdkCoreState.loading && _codeIsRunning
-              ? _copyFailed('$name stopped: $reason')
-              : _breakDown('$name stopped: $reason'),
-        ),
+        onFailure: (reason) => ifCurrent(() {
+          final failure = '$name stopped: $reason';
+          if (_state == SdkCoreState.ready) return _engineDied(failure, source);
+          _codeIsRunning ? _copyFailed(failure) : _breakDown(failure);
+        }),
       ),
     );
   }
@@ -422,17 +446,48 @@ class SdkCoreShell {
     };
   }
 
+  /// The copy ran fine until its engine went (iOS ends a hidden WebView's
+  /// process to get memory back): run it again, once, set up as before.
+  void _engineDied(String failure, SdkCoreSource source) {
+    if (!_mayRestart) return _breakDown(failure);
+    _mayRestart = false;
+    Logger.error('$failure. SDK Core starts again.');
+    if (_hasLogout(_inFlight.values)) _resendLogout = true;
+    _tearDown();
+    _failInFlight(failure);
+    _state = SdkCoreState.loading;
+    _run(source);
+  }
+
   void _breakDown(String reason) {
     Logger.error('$reason. Surveys stay off until the next setup.');
+    final logoutLost =
+        _resendLogout || _hasLogout(_inFlight.values) || _hasLogout(_waiting);
+    if (logoutLost) _forgetSavedState();
     _tearDown();
     _state = SdkCoreState.broken;
     _appUrlFromSetup = false;
     _setupSent = false;
+    _failInFlight(reason);
+    _failWaiting(reason);
+  }
+
+  /// A `logout` with no SDK Core to run it. 2.3 cleared the user at once; the
+  /// saved string is SDK Core's and the shell can't take the user out of it
+  /// alone, so all of it goes, and the next setup fetches the workspace again.
+  void _forgetSavedState() {
+    _resendLogout = false;
+    unawaited(storage.remove());
+  }
+
+  static bool _hasLogout(Iterable<_Call> calls) =>
+      calls.any((call) => call.name == 'logout');
+
+  void _failInFlight(String reason) {
     for (final call in _inFlight.values) {
       call.finish(SdkCoreAnswer.error('not_setup', reason));
     }
     _inFlight.clear();
-    _failWaiting(reason);
   }
 
   void _failWaiting(String reason) {
@@ -448,19 +503,12 @@ class SdkCoreShell {
     _post({'type': 'stop'});
     final source = _source;
     if (source != null) loader.didStop(source);
+    if (_hasLogout(_inFlight.values)) _resendLogout = true;
     _tearDown();
     _state = SdkCoreState.idle;
     _appUrlFromSetup = false;
     _setupSent = false;
-    for (final call in _inFlight.values) {
-      call.finish(
-        const SdkCoreAnswer.error(
-          'not_setup',
-          'The Formbricks widget unmounted',
-        ),
-      );
-    }
-    _inFlight.clear();
+    _failInFlight('The Formbricks widget unmounted');
   }
 
   void _tearDown() {
@@ -473,6 +521,7 @@ class SdkCoreShell {
   }
 
   void _send(_Call call) {
+    if (call.name == 'setup') _lastSetup = call.args;
     if (call.name == 'setup' && !_setupSent) {
       _setupSent = true;
       if (call.args['appUrl'] case final String url) appUrl = url;
@@ -550,8 +599,14 @@ class SdkCoreShell {
     _state = SdkCoreState.ready;
     Logger.info('SDK Core $version ($kind), protocol $sdkCoreProtocol');
     if (source != null) loader.didStart(source);
-    for (final (name, args)
-        in onReady?.call() ?? const <(String, Map<String, Object?>)>[]) {
+    final setupWaits = _waiting.any((call) => call.name == 'setup');
+    final replay = [
+      if (_lastSetup case final setup? when !setupWaits) ('setup', setup),
+      if (_resendLogout) ('logout', const <String, Object?>{}),
+      ...?onReady?.call(),
+    ];
+    _resendLogout = false;
+    for (final (name, args) in replay) {
       _send(_Call('call-${++_nextId}', name, args));
     }
     while (_waiting.isNotEmpty) {

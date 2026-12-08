@@ -313,6 +313,39 @@ void main() {
   });
 
   test(
+    'Embedded Data set after a user switch that waits for SDK Core stays, and goes after it',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        SdkCoreStorage.key: '{"user":{"data":{"userId":"first"}}}',
+      });
+      final fresh = TestShell(onReady: replayMemoryState);
+      sdkCoreShell = fresh.shell..appUrl = 'https://app.formbricks.test';
+      fresh.shell.mount(Object());
+      await settle();
+
+      unawaited(Formbricks.setUserId('second'));
+      Formbricks.setEmbeddedData({'new': 2});
+      await settle();
+      expect(replayMemoryState().single.$2, {
+        'data': {'new': 2},
+      });
+
+      fresh.engine.boot();
+      await settle();
+      fresh.engine.ready();
+      await settle();
+      final commands = fresh.engine.sentOfType('command');
+      expect(
+        [for (final c in commands) c['name']],
+        ['setEmbeddedData', 'setUserId', 'setEmbeddedData'],
+      );
+      expect(commands.last['args'], {
+        'data': {'new': 2},
+      });
+    },
+  );
+
+  test(
     'setAppearance reaches SDK Core, and every new one gets it on ready',
     () async {
       addTearDown(AppearanceState.instance.reset);

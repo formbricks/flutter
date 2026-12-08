@@ -527,6 +527,27 @@ void main() {
       });
     });
 
+    test('a widget that takes over sets SDK Core up with the last setup', () {
+      fakeAsync((async) {
+        final t = TestShell();
+        final first = boot(t, async)..ready();
+        t.shell.call('setup', {'appUrl': _appUrl, 'workspaceId': 'w'});
+        first.answerAll();
+
+        t.shell
+          ..mount(Object())
+          ..unmount(host);
+        async.flushMicrotasks();
+        t.engine.boot();
+        async.flushMicrotasks();
+        t.engine.ready();
+
+        final setup = t.engine.sentOfType('command').single;
+        expect(setup['name'], 'setup');
+        expect(setup['args'], {'appUrl': _appUrl, 'workspaceId': 'w'});
+      });
+    });
+
     test('messages from an engine that has gone are dropped', () {
       fakeAsync((async) {
         final t = TestShell();
@@ -539,6 +560,69 @@ void main() {
         t.shell.storage.read().then((value) => read = value);
         async.flushMicrotasks();
         expect(read, isNull);
+      });
+    });
+  });
+
+  group('an engine that dies after ready', () {
+    test(
+      'starts again once, set up as before, and resends an unanswered logout',
+      () {
+        fakeAsync((async) {
+          final t = TestShell();
+          final first = boot(t, async)..ready();
+          t.shell.call('setup', {'appUrl': _appUrl});
+          first.answerAll();
+          final logout = collect(t.shell.call('logout'));
+
+          first.listener!.onFailure('its content process ended');
+          async.flushMicrotasks();
+          expect(logout.single.code, 'not_setup');
+          expect(t.engines, hasLength(2));
+          t.engine.boot();
+          async.flushMicrotasks();
+          t.engine.ready();
+          expect(
+            [for (final c in t.engine.sentOfType('command')) c['name']],
+            ['setup', 'logout'],
+          );
+
+          t.engine.listener!.onFailure('its content process ended again');
+          async.flushMicrotasks();
+          expect(t.shell.state, SdkCoreState.broken);
+        });
+      },
+    );
+  });
+
+  group('logout', () {
+    test('with no SDK Core to run it, removes the saved state', () {
+      fakeAsync((async) {
+        final t = TestShell();
+        String? read() {
+          String? value = 'not read';
+          t.shell.storage.read().then((v) => value = v);
+          async.flushMicrotasks();
+          return value;
+        }
+
+        t.shell.storage.save('user-1');
+        t.shell
+          ..appUrl = _appUrl
+          ..mount(host);
+        async.flushMicrotasks();
+        final waiting = collect(t.shell.call('logout'));
+        t.engine.listener!.onFailure('the WebView failed');
+        async.flushMicrotasks();
+        expect(t.shell.state, SdkCoreState.broken);
+        expect(waiting.single.code, 'not_setup');
+        expect(read(), isNull);
+
+        t.shell.storage.save('user-1');
+        final whileBroken = collect(t.shell.call('logout'));
+        async.flushMicrotasks();
+        expect(whileBroken.single.code, isNull);
+        expect(read(), isNull);
       });
     });
   });

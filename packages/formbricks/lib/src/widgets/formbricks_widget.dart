@@ -174,7 +174,7 @@ class Formbricks extends StatefulWidget {
   /// ```
   static void setAppearance(Object appearance) {
     AppearanceState.instance.set(appearance);
-    _sendIfRunning('setAppearance', _appearanceArgs());
+    _sendInOrder('setAppearance', _appearanceArgs());
   }
 
   /// Tracks a code action. Throws [NotSetupError] before setup.
@@ -197,19 +197,21 @@ class Formbricks extends StatefulWidget {
     // isn't known yet; that read starts before the command is queued, so it
     // sees the user from before this call.
     final storage = sdkCoreShell.storage;
+    final bag = EmbeddedDataStore.instance;
     final known = storage.latest;
     final saved = known == null ? storage.read() : null;
-    if (known != null) _clearIfOtherUser(known.value, userId);
+    if (known != null && _isOtherUser(known.value, userId)) bag.clear();
+    final held = bag.snapshot();
     final answer = sdkCoreShell.call('setUserId', {'userId': userId});
-    if (saved != null) _clearIfOtherUser(await saved, userId);
+    if (saved != null && _isOtherUser(await saved, userId)) {
+      bag.removeUnchanged(held);
+    }
     return _result('setUserId', await answer);
   }
 
-  static void _clearIfOtherUser(String? saved, String userId) {
+  static bool _isOtherUser(String? saved, String userId) {
     final current = _savedUserId(saved);
-    if (current != null && current != userId) {
-      EmbeddedDataStore.instance.clear();
-    }
+    return current != null && current != userId;
   }
 
   /// Sets a single contact attribute [key] = [value]. Throws
@@ -277,7 +279,7 @@ class Formbricks extends StatefulWidget {
   static void setEmbeddedData(Map<String, Object?> data) {
     final accepted = EmbeddedDataStore.instance.set(data);
     if (accepted.isNotEmpty) {
-      _sendIfRunning('setEmbeddedData', {'data': accepted});
+      _sendInOrder('setEmbeddedData', {'data': accepted});
     }
   }
 
@@ -303,7 +305,7 @@ class Formbricks extends StatefulWidget {
   static void clearEmbeddedData([Object? key = _clearWholeBag]) {
     if (identical(key, _clearWholeBag)) {
       EmbeddedDataStore.instance.clear();
-      _sendIfRunning('clearEmbeddedData', {});
+      _sendInOrder('clearEmbeddedData', {});
       return;
     }
     if (key is! String) {
@@ -314,7 +316,7 @@ class Formbricks extends StatefulWidget {
       return;
     }
     EmbeddedDataStore.instance.remove(key);
-    _sendIfRunning('clearEmbeddedData', {'key': key});
+    _sendInOrder('clearEmbeddedData', {'key': key});
   }
 
   /// Logs the current user out, resetting user state to anonymous and
@@ -333,11 +335,14 @@ class Formbricks extends StatefulWidget {
   /// will repopulate storage.
   static Future<void> debugClearStoredConfig() => sdkCoreShell.storage.remove();
 
-  // Embedded Data and appearance go to a running SDK Core only: a new one gets
-  // them on `ready`.
-  static void _sendIfRunning(String name, Map<String, Object?> args) {
-    if (sdkCoreShell.state == SdkCoreState.ready) {
-      unawaited(sdkCoreShell.call(name, args));
+  // Embedded Data and appearance go to a running SDK Core, and wait behind
+  // calls made before them, so a `setUserId` or `logout` still waiting can't
+  // clear a later value. With nothing waiting, a new SDK Core gets them on
+  // `ready` instead.
+  static void _sendInOrder(String name, Map<String, Object?> args) {
+    final shell = sdkCoreShell;
+    if (shell.state == SdkCoreState.ready || shell.hasWaitingCalls) {
+      unawaited(shell.call(name, args));
     }
   }
 

@@ -124,6 +124,16 @@ class EmbeddedDataStore {
     );
   }
 
+  /// Removes the keys [earlier] (a [snapshot]) holds that still have the same
+  /// value: a user switch found out late clears what the bag held when it was
+  /// asked for, not what was set since.
+  void removeUnchanged(Map<String, Object> earlier) {
+    for (final MapEntry(:key, :value) in earlier.entries) {
+      final current = _data[key];
+      if (current != null && _json(current) == value) _data.remove(key);
+    }
+  }
+
   /// Removes everything — logout, or a hard context switch.
   void clear() {
     final clearedCount = _data.length;
