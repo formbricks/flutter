@@ -47,7 +47,7 @@ dev_dependencies:
     sdk: flutter
   # Drives the golden journey (patrol_test/), including taps inside the
   # survey's native WebView. Run it with patrol_cli, not `flutter test`.
-  patrol: ^4.11.0
+  patrol: ^4.12.0
   # The journey answers the survey through the SDK's WebView (its DOM).
   webview_flutter: ^4.14.1
   # patrol_test/sdk_core_test.dart gives the shell a real HTTP client.
