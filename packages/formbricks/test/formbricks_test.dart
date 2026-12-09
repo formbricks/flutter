@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:formbricks/formbricks.dart';
 import 'package:formbricks/src/common/appearance.dart';
@@ -135,6 +136,61 @@ void main() {
         );
       },
     );
+  });
+
+  // 1.3.x's README suggested `await Formbricks.setup(...)` before `runApp`.
+  group('setup with no Formbricks widget mounted', () {
+    late TestShell bare;
+
+    setUp(() {
+      bare = TestShell(onReady: replayMemoryState);
+      sdkCoreShell = bare.shell..appUrl = 'https://app.formbricks.test';
+    });
+
+    Future<Map<String, Object?>> mountAndStart() async {
+      bare.shell.mount(Object());
+      await settle();
+      bare.engine
+        ..boot()
+        ..ready();
+      await settle();
+      return bare.engine.sentOfType('command').first;
+    }
+
+    test('returns Ok at once, and SDK Core sets up once one mounts', () async {
+      final result = await Formbricks.setup(
+        appUrl: 'https://app.x',
+        workspaceId: 'wsp',
+      );
+      expect(result, isA<Ok<void, FormbricksError>>());
+
+      final command = await mountAndStart();
+      expect(command['name'], 'setup');
+      expect(command['args'], {
+        'appUrl': 'https://app.x',
+        'workspaceId': 'wsp',
+      });
+    });
+
+    test("logs SDK Core's failure, which it can't return", () async {
+      await Formbricks.setup(appUrl: 'https://app.x', workspaceId: 'wsp');
+      final command = await mountAndStart();
+
+      final lines = <String>[];
+      final previous = debugPrint;
+      debugPrint = (message, {wrapWidth}) => lines.add(message ?? '');
+      try {
+        bare.engine.fromCore({
+          'type': 'command.result',
+          'id': command['id'],
+          'error': {'code': 'network_error', 'message': 'offline'},
+        });
+        await settle();
+      } finally {
+        debugPrint = previous;
+      }
+      expect(lines, contains(contains('Initialization failed: network_error')));
+    });
   });
 
   group("SDK Core's errors map onto the existing ones", () {

@@ -67,10 +67,11 @@ All static methods run in submission order (a `setUserId` followed by
 `setAttribute` can't race). Each returns a `Future<Result<void, FormbricksError>>`.
 
 The widget runs the SDK: while it is mounted, the SDK's shared targeting code
-(SDK Core) runs in a 0×0 WebView inside it. Calls made before it mounts,
-`Formbricks.setup(...)` included, wait until it does, so don't `await` one
-before the widget is in the tree. Unmounting the widget stops SDK Core;
-mounting it again picks up the saved user state and survey history.
+(SDK Core) runs in a 0×0 WebView inside it. Calls made before it mounts wait
+up to 10 seconds for it. A `Formbricks.setup(...)` made before it mounts
+returns `Ok` at once, so awaiting it before `runApp` still works; any failure
+of that setup is logged. Unmounting the widget stops SDK Core; mounting it
+again picks up the saved user state and survey history.
 
 ## Public API
 
@@ -154,6 +155,8 @@ try {
 - **Throws `FormbricksSetupError`** when the _first_ setup attempt fails on the
   network/auth. The SDK then enters a 10-minute error cooldown, during which
   `setup` completes without trying again and no survey shows.
+- Called before the `Formbricks` widget mounts, `setup` returns `Ok` once its
+  input is valid, and these failures go to the log instead.
 
 `setup` is idempotent (a second successful call is a no-op), and the SDK
 refreshes the workspace and user state when they expire.

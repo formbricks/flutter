@@ -79,8 +79,9 @@ const Object _clearWholeBag = _ClearWholeBag();
 /// runs SDK Core, the shared targeting code, in a 0×0 WebView while it is
 /// mounted, sets the SDK up on mount (idempotent) and renders any survey SDK
 /// Core shows in a modal WebView route. The static methods hand their calls to
-/// SDK Core in order; calls made before it is running, `setup()` included,
-/// wait up to 10 s for the widget to mount, then end as not set up.
+/// SDK Core in order; calls made before it is running wait up to 10 s for the
+/// widget to mount, then end as not set up. A `setup()` made while no widget is
+/// mounted waits too, but returns `Ok` at once.
 class Formbricks extends StatefulWidget {
   /// Creates the host widget for [appUrl] / [workspaceId].
   const Formbricks({
@@ -126,13 +127,33 @@ class Formbricks extends StatefulWidget {
   /// Completes with `Ok` on success or `Err(MissingFieldError)` for invalid
   /// input. Throws [FormbricksSetupError] if setup fails on the network or is
   /// refused (a failed first setup puts the SDK in a 10-minute error state).
-  /// Waits up to 10 s for a mounted [Formbricks] widget, which runs SDK Core.
+  ///
+  /// SDK Core runs in a mounted [Formbricks] widget. With none mounted, the
+  /// setup waits up to 10 s for one and this completes with `Ok` at once, so
+  /// `await Formbricks.setup(...)` before `runApp` still works; a later failure
+  /// is logged instead.
   static Future<Result<void, FormbricksError>> setup({
     required String appUrl,
     required String workspaceId,
     LogLevel? logLevel,
     @visibleForTesting http.Client? httpClient,
     @visibleForTesting bool startTicker = true,
+  }) => _setUp(
+    appUrl: appUrl,
+    workspaceId: workspaceId,
+    logLevel: logLevel,
+    httpClient: httpClient,
+    fromWidget: false,
+  );
+
+  /// The widget sets up just before it counts as mounted, and waits for SDK
+  /// Core's answer: [fromWidget].
+  static Future<Result<void, FormbricksError>> _setUp({
+    required String appUrl,
+    required String workspaceId,
+    required LogLevel? logLevel,
+    required http.Client? httpClient,
+    required bool fromWidget,
   }) async {
     Logger.configure(
       level: logLevel ?? (kDebugMode ? LogLevel.debug : LogLevel.error),
@@ -153,11 +174,33 @@ class Formbricks extends StatefulWidget {
     // SDK Core refuses a later setup on another origin, so the shell keeps
     // the app URL of the run's first setup.
     final normalizedAppUrl = appUrl.replaceAll(RegExp(r'/+$'), '');
-    return _send('setup', {
+    final setup = _send('setup', {
       'appUrl': normalizedAppUrl,
       'workspaceId': workspaceId,
     });
+    // 1.3.x ran without UI, and its README suggested awaiting setup before
+    // `runApp`. Awaiting SDK Core's answer there would hold up the very widget
+    // it waits for, so with none mounted the answer only goes to the log.
+    if (!fromWidget && sdkCoreShell.host == null) {
+      unawaited(
+        setup.then(
+          (result) {
+            if (result case Err(:final error)) _logSetupFailure(error);
+          },
+          onError: (Object error) {
+            if (error is FormbricksError) return _logSetupFailure(error);
+            Logger.error('Initialization failed: $error');
+          },
+        ),
+      );
+      return const Result.ok(null);
+    }
+    return setup;
   }
+
+  static void _logSetupFailure(FormbricksError error) => Logger.error(
+    'Initialization failed: ${error.code.wire}: ${error.message}',
+  );
 
   /// Sets how surveys render: [FormbricksAppearance.light] (default),
   /// [FormbricksAppearance.dark], or [FormbricksAppearance.system] to follow the
@@ -374,24 +417,19 @@ class _FormbricksState extends State<Formbricks> {
 
   Future<void> _setup() async {
     try {
-      final result = await Formbricks.setup(
+      final result = await Formbricks._setUp(
         appUrl: widget.appUrl,
         workspaceId: widget.workspaceId,
         logLevel: widget.logLevel,
         httpClient: widget.httpClient,
+        fromWidget: true,
       );
       // Unmounted before SDK Core answered: the next mount sets up again.
       if (!mounted) return;
-      if (result case Err(:final error)) {
-        Logger.error(
-          'Initialization failed: ${error.code.wire}: ${error.message}',
-        );
-      }
+      if (result case Err(:final error)) Formbricks._logSetupFailure(error);
     } on FormbricksError catch (error) {
       if (!mounted) return;
-      Logger.error(
-        'Initialization failed: ${error.code.wire}: ${error.message}',
-      );
+      Formbricks._logSetupFailure(error);
     }
   }
 
