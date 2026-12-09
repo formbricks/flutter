@@ -80,6 +80,19 @@ void main() {
       expect(engine.sentOfType('command'), isEmpty);
     });
 
+    test(
+      'setUserId refuses an empty or blank id, so the user stays identified',
+      () async {
+        for (final userId in ['', '   ']) {
+          final result = await Formbricks.setUserId(userId);
+          final error = (result as Err).error;
+          expect(error, isA<MissingFieldError>());
+          expect((error as MissingFieldError).field, 'userId');
+        }
+        expect(engine.sentOfType('command'), isEmpty);
+      },
+    );
+
     test('sends the app URL without a trailing slash', () async {
       final result = await run(
         () => Formbricks.setup(appUrl: 'https://app.x//', workspaceId: 'wsp'),

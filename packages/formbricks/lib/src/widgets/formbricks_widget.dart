@@ -191,9 +191,22 @@ class Formbricks extends StatefulWidget {
   /// before setup.
   ///
   /// Idempotent for the already-set value; switching to a different id resets
-  /// the prior user state, Embedded Data included, first.
-  static Future<Result<void, FormbricksError>> setUserId(String userId) =>
-      _send('setUserId', {'userId': userId});
+  /// the prior user state, Embedded Data included, first. An empty or
+  /// whitespace-only [userId] returns `Err(MissingFieldError)` and changes
+  /// nothing; use [logout] to clear the user.
+  static Future<Result<void, FormbricksError>> setUserId(String userId) {
+    // Checked here, not left to SDK Core: with no widget mounted a call
+    // returns at once, and a blank id must still come back as an error.
+    if (userId.trim().isEmpty) {
+      final error = MissingFieldError(
+        'userId',
+        message: 'userId must not be empty. Call logout() to clear the user.',
+      );
+      Logger.error(error.message);
+      return Future.value(Result.err(error));
+    }
+    return _send('setUserId', {'userId': userId});
+  }
 
   /// Sets a single contact attribute [key] = [value]. Throws
   /// [NotSetupError] before setup.
