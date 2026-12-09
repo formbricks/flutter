@@ -48,6 +48,12 @@ class SdkCoreSource {
 /// the file against that hash and the recorded source `commit`
 /// (`tool/sdk_core/update_bundled_sdk_core.sh`); the shell reads only the
 /// first two.
+///
+/// Support window: it exists for servers before 6.3, which serve no SDK Core
+/// to download. It also covers a first start without network and a downloaded
+/// copy that fails. Refresh it at SDK releases, not after every SDK Core
+/// change. Planned removal: Formbricks 7.0, when servers before 6.3 are no
+/// longer supported.
 Future<SdkCoreSource?> loadBundledSdkCore([AssetBundle? bundle]) async {
   const folder = 'packages/formbricks/assets/sdk_core';
   final assets = bundle ?? rootBundle;
