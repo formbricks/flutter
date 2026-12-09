@@ -102,9 +102,9 @@ class _Call {
 /// Lifecycle, the same as the React Native shell's:
 /// - Each mount of the hosting widget starts SDK Core afresh from the saved
 ///   string; unmounting sends `stop` and drops the engine. Commands wait for
-///   `ready`, up to 100 (the oldest is dropped with a warning). With no widget
-///   mounted, a call completes at once and waits for the next mount; a waiting
-///   `setup` goes out first on `ready`.
+///   `ready`, up to 100 (the oldest is dropped with a warning, never a
+///   `setup`). With no widget mounted, a call completes at once and waits for
+///   the next mount; a waiting `setup` goes out first on `ready`.
 /// - A downloaded copy that throws during `start`, sends no `ready` within
 ///   10 s, speaks another protocol or fails once its code runs gives way to
 ///   the bundled copy in the same session; the Loader deletes it and marks its
@@ -279,7 +279,12 @@ class SdkCoreShell {
         _waiting.add(call);
         if (host == null) _answerWithoutWidget(call);
         if (_waiting.length > 100) {
-          final dropped = _waiting.removeFirst();
+          // Never a `setup`: SDK Core refuses every other call until one ran.
+          final dropped = _waiting.firstWhere(
+            (call) => call.name != 'setup',
+            orElse: () => _waiting.first,
+          );
+          _waiting.remove(dropped);
           Logger.warn(
             'Dropped "${dropped.name}": 100 calls already wait for SDK Core',
           );

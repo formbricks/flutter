@@ -206,6 +206,27 @@ void main() {
       });
     });
 
+    // SDK Core refuses every other call until a setup has run.
+    test('never drops a waiting setup: the oldest call after it goes', () {
+      fakeAsync((async) {
+        final t = TestShell();
+        mount(t, async);
+        final setup = collect(t.shell.call('setup', {'appUrl': _appUrl}));
+        final first = collect(t.shell.call('track', {'code': '1'}));
+        for (var i = 2; i <= 100; i++) {
+          t.shell.call('track', {'code': '$i'});
+        }
+        async.flushMicrotasks();
+        expect(first.single.code, SdkCoreAnswer.dropped);
+        expect(setup, isEmpty);
+
+        final engine = boot(t, async)..ready();
+        final names = [for (final c in engine.sentOfType('command')) c['name']];
+        expect(names, hasLength(100));
+        expect(names.first, 'setup');
+      });
+    });
+
     test('replays what SDK Core keeps in memory before the waiting calls', () {
       fakeAsync((async) {
         final t = TestShell(
@@ -460,15 +481,14 @@ void main() {
 
     final client = MockClient((_) async => http.Response('', 200));
 
-    test('comes from the first setup SDK Core gets, not one dropped', () {
+    test('comes from the first setup, which a full queue never drops', () {
       fakeAsync((async) {
         final t = TestShell(client: client);
         t.shell.call('setup', {'appUrl': 'https://a.test'});
-        for (var i = 0; i < 99; i++) {
+        for (var i = 0; i < 100; i++) {
           t.shell.call('track', {'code': '$i'});
         }
-        t.shell.call('setup', {'appUrl': 'https://b.test'});
-        expectAnswered(start(t, async), 'https://b.test', async);
+        expectAnswered(start(t, async), 'https://a.test', async);
       });
     });
 

@@ -80,8 +80,8 @@ void main() {
       await h.waitForRun('removed');
 
       // 4. Arm the queue run in run 3's copy. 5. Restart, then 105 calls
-      // before `ready`. The widget's own `setup` waits first, so it is one of
-      // the six dropped.
+      // before `ready`. The widget's own `setup` waits first and is kept, so
+      // six of the tracks are dropped.
       await Formbricks.debugClearStoredConfig();
       await h.outcome(Formbricks.track('conformance:arm:queue'));
       await h.remount();
