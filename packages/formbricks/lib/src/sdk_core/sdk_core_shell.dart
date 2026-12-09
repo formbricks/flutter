@@ -13,6 +13,9 @@ import 'sdk_core_loader.dart';
 import 'sdk_core_source.dart';
 import 'sdk_core_storage.dart';
 
+const _appUrlChanged =
+    'The app URL changed. Restart the app to use the new server.';
+
 /// How SDK Core answered a command: [code] is null for `ok`.
 class SdkCoreAnswer {
   /// The command finished.
@@ -164,6 +167,11 @@ class SdkCoreShell {
   bool _appUrlFromSetup = false;
   bool _setupSent = false;
 
+  // The origin of the first `setup` sent to SDK Core. It holds for the app
+  // run, across remounts, as in the other SDKs: a fresh copy would take any
+  // origin, so the shell refuses another one. Only a broken start clears it.
+  String? _runOrigin;
+
   // The last `setup` SDK Core got. A widget that takes over as host, or an
   // engine started again, gets no `setup` of its own: it went to the engine
   // before. Then the next `ready` sends this one first.
@@ -246,6 +254,11 @@ class SdkCoreShell {
     final call = _Call('call-${++_nextId}', name, args);
     if (name == 'setup') {
       final url = args['appUrl'];
+      final origin = url is String ? originOf(url) : null;
+      final runOrigin = _runOrigin;
+      if (runOrigin != null && origin != null && origin != runOrigin) {
+        return _refuseOtherOrigin();
+      }
       if (!_appUrlFromSetup && url is String) {
         appUrl = url;
         _appUrlFromSetup = true;
@@ -472,6 +485,7 @@ class SdkCoreShell {
     if (logoutLost) _forgetSavedState();
     _tearDown();
     _state = SdkCoreState.broken;
+    _runOrigin = null;
     _appUrlFromSetup = false;
     _setupSent = false;
     _failInFlight(reason);
@@ -520,6 +534,16 @@ class SdkCoreShell {
     _waiting.clear();
   }
 
+  // Refuses a `setup` on another origin. A copy started after a remount still
+  // gets this run's last setup, so it is set up all the same.
+  Future<SdkCoreAnswer> _refuseOtherOrigin() {
+    Logger.error(_appUrlChanged);
+    const refused = SdkCoreAnswer.error('invalid_input', _appUrlChanged);
+    final setup = _lastSetup;
+    if (setup == null) return Future.value(refused);
+    return call('setup', setup).then((_) => refused);
+  }
+
   /// Stops SDK Core when its widget unmounts. Waiting calls wait for the next
   /// mount; calls SDK Core took end as `not_setup`, as it can't answer them.
   void _stop() {
@@ -547,7 +571,10 @@ class SdkCoreShell {
     if (call.name == 'setup') _lastSetup = call.args;
     if (call.name == 'setup' && !_setupSent) {
       _setupSent = true;
-      if (call.args['appUrl'] case final String url) appUrl = url;
+      if (call.args['appUrl'] case final String url) {
+        appUrl = url;
+        _runOrigin ??= originOf(url);
+      }
     }
     _inFlight[call.id] = call;
     _post({

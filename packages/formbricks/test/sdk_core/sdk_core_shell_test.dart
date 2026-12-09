@@ -471,6 +471,30 @@ void main() {
         expectAnswered(start(t, async), 'https://b.test', async);
       });
     });
+
+    test('stays for the app run: a remount refuses another origin', () {
+      fakeAsync((async) {
+        final t = TestShell(client: client);
+        t.shell.call('setup', {'appUrl': 'https://a.test'});
+        final first = start(t, async);
+        first.answerAll();
+        async.flushMicrotasks();
+        t.shell.unmount(host);
+        async.flushMicrotasks();
+
+        final answer = collect(
+          t.shell.call('setup', {'appUrl': 'https://b.test'}),
+        );
+        final second = start(t, async);
+        async.flushMicrotasks();
+
+        expect(answer.single.code, 'invalid_input');
+        final setup = second.sentOfType('command').single;
+        expect(setup['name'], 'setup');
+        expect(setup['args'], {'appUrl': 'https://a.test'});
+        expectAnswered(second, 'https://a.test', async);
+      });
+    });
   });
 
   group('commands', () {
