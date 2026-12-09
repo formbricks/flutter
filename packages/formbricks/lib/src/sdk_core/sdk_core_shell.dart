@@ -213,7 +213,11 @@ class SdkCoreShell {
   void mount(Object widget) {
     _hosts.add(widget);
     if (_hosts.length > 1) return;
-    unawaited(_load());
+    // A microtask later, so a `setup` sent in the same frame (the widget's own,
+    // right after it mounts) has set [appUrl] before a copy is picked for it.
+    scheduleMicrotask(() {
+      if (_state == SdkCoreState.idle) unawaited(_load());
+    });
   }
 
   /// A `Formbricks` widget unmounted. When it hosted the engine, SDK Core

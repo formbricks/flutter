@@ -2,11 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:formbricks/src/common/appearance.dart';
 import 'package:formbricks/src/common/logger.dart';
+import 'package:formbricks/src/sdk_core/sdk_core_shell.dart';
+import 'package:formbricks/src/sdk_core/sdk_core_source.dart';
 import 'package:formbricks/src/sdk_core/sdk_core_storage.dart';
 import 'package:formbricks/src/widgets/formbricks_widget.dart';
 import 'package:formbricks/src/widgets/survey_webview.dart';
 import 'package:formbricks/src/widgets/webview_event.dart';
 import 'package:formbricks/src/widgets/webview_navigation.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../sdk_core/fakes.dart';
@@ -92,6 +96,24 @@ void main() {
     expect(tapped, isTrue);
   });
 
+  testWidgets('the first mount picks the copy for its own app URL', (
+    tester,
+  ) async {
+    final loader = _RecordingLoader();
+    final t = shell = TestShell.from(
+      SdkCoreShell(
+        loader: loader,
+        makeEngine: () => FakeEngine(),
+        httpClient: MockClient((_) async => http.Response('nothing', 404)),
+      ),
+    );
+    sdkCoreShell = t.shell;
+    await tester.pumpWidget(MaterialApp(home: formbricks()));
+    await tester.pump();
+
+    expect(loader.pickedFor, [_appUrl]);
+  });
+
   testWidgets('shows the survey SDK Core asks for, and ends it once', (
     tester,
   ) async {
@@ -164,4 +186,25 @@ void main() {
     );
     expect(AppearanceState.instance.current, FormbricksAppearance.dark);
   });
+}
+
+/// Picks the test copy and notes the app URL each pick was for.
+class _RecordingLoader extends FixedLoader {
+  _RecordingLoader()
+    : super(
+        const SdkCoreSource(
+          code: '/* core */',
+          version: '9.9.9',
+          sha256: '',
+          kind: SdkCoreSourceKind.test,
+        ),
+      );
+
+  final pickedFor = <String?>[];
+
+  @override
+  Future<SdkCoreSource?> pickCopy(String? appUrl) {
+    pickedFor.add(appUrl);
+    return super.pickCopy(appUrl);
+  }
 }
