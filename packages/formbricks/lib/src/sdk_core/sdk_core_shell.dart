@@ -253,17 +253,8 @@ class SdkCoreShell {
   ]) {
     final call = _Call('call-${++_nextId}', name, args);
     if (name == 'setup') {
-      final url = args['appUrl'];
-      final origin = url is String ? originOf(url) : null;
-      final runOrigin = _runOrigin;
-      if (runOrigin != null && origin != null && origin != runOrigin) {
-        return _refuseOtherOrigin();
-      }
-      if (!_appUrlFromSetup && url is String) {
-        appUrl = url;
-        _appUrlFromSetup = true;
-      }
-      if (_state == SdkCoreState.broken) unawaited(_load());
+      final refused = _takeSetup(args);
+      if (refused != null) return refused;
     }
     switch (_state) {
       case SdkCoreState.broken when name == 'logout':
@@ -281,6 +272,23 @@ class SdkCoreShell {
         if (_waiting.length > 100) _dropOneWaitingCall();
     }
     return call.answer.future;
+  }
+
+  /// The refusal for a `setup` with another app URL's origin, else null. The
+  /// first `setup` sets [appUrl]; one while broken starts SDK Core again.
+  Future<SdkCoreAnswer>? _takeSetup(Map<String, Object?> args) {
+    final url = args['appUrl'];
+    final origin = url is String ? originOf(url) : null;
+    final runOrigin = _runOrigin;
+    if (runOrigin != null && origin != null && origin != runOrigin) {
+      return _refuseOtherOrigin();
+    }
+    if (!_appUrlFromSetup && url is String) {
+      appUrl = url;
+      _appUrlFromSetup = true;
+    }
+    if (_state == SdkCoreState.broken) unawaited(_load());
+    return null;
   }
 
   void _dropOneWaitingCall() {
