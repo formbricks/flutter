@@ -114,7 +114,7 @@ Future<void> _journey(PatrolIntegrationTester $) async {
   await survey.click(_closeButton);
   await _waitUntil(
     $,
-    () => find.byType(WebViewWidget).evaluate().isEmpty,
+    () => _surveyWebView() == null,
     timeout: const Duration(seconds: 20),
     what: 'the survey to close',
   );
@@ -139,6 +139,17 @@ Future<void> _trackUntilTheSurveyShows(PatrolIntegrationTester $) async {
   }
 }
 
+/// The survey's WebView. The SDK also mounts a 0×0 one that runs SDK Core;
+/// its size tells them apart.
+WebViewWidget? _surveyWebView() {
+  for (final element in find.byType(WebViewWidget).evaluate()) {
+    if (element.size case final size? when !size.isEmpty) {
+      return element.widget as WebViewWidget;
+    }
+  }
+  return null;
+}
+
 String _q(String selector) => 'document.querySelector(${jsonEncode(selector)})';
 
 /// The survey page inside the SDK's WebView, driven through its DOM.
@@ -147,10 +158,11 @@ class _SurveyPage {
 
   final PatrolIntegrationTester $;
 
-  /// Evaluates [expression] in the survey's WebView (the SDK mounts exactly
-  /// one) and returns it as a string.
+  /// Evaluates [expression] in the survey's WebView and returns it as a
+  /// string.
   Future<String> eval(String expression) async {
-    final widget = $.tester.widget<WebViewWidget>(find.byType(WebViewWidget));
+    final widget = _surveyWebView();
+    if (widget == null) fail('the survey WebView is not on screen');
     final result = await widget.platform.params.controller
         .runJavaScriptReturningResult('String($expression)');
     // Android returns the string JSON-encoded, iOS as is.

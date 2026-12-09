@@ -192,7 +192,7 @@ Conventions locked in across the SDK:
   `DateTime.parse` elsewhere.
 - **Testing is mandatory.** Every source file gets a dedicated test file (happy
   path + errors + edge cases). PRs aren't mergeable without it; aim for ≥ 80 %
-  coverage on touched files. Unit tests use `flutter_test` + `mocktail` /
+  coverage on touched files. Unit tests use `flutter_test` and
   `http`'s `MockClient` — no real network.
 - **Targets.** iOS + Android only; Flutter Web and desktop are not supported.
 

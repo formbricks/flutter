@@ -92,32 +92,6 @@ String resolveAppearance(BuildContext context, FormbricksAppearance requested) {
 String appearanceSwitchScript(String resolved) =>
     "window.formbricksSurveys?.setAppearance?.('$resolved');";
 
-/// Builds the renderer's `customCss` prop from the workspace and survey CSS.
-///
-/// The compiled strings pass through untouched. Empty fields are omitted rather
-/// than sent as null — the renderer rejects the whole prop on a null inside a
-/// scope — and null is returned when there is no CSS at all, so the key is never
-/// sent.
-Map<String, Map<String, String>>? buildCustomCss(
-  Object? workspace,
-  Object? survey,
-) {
-  Map<String, String>? scope(Object? raw) {
-    if (raw is! Map) return null;
-    final result = <String, String>{};
-    for (final mode in const ['light', 'dark']) {
-      final css = raw[mode];
-      if (css is String && css.isNotEmpty) result[mode] = css;
-    }
-    return result.isEmpty ? null : result;
-  }
-
-  final workspaceScope = scope(workspace);
-  final surveyScope = scope(survey);
-  if (workspaceScope == null && surveyScope == null) return null;
-  return {'workspace': ?workspaceScope, 'survey': ?surveyScope};
-}
-
 /// Hands the open survey's resolved appearance to the WebView host.
 ///
 /// An [InheritedNotifier] rather than a new parameter on the host builder, so

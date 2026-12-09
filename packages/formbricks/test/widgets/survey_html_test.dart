@@ -1,46 +1,32 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:formbricks/src/types/survey.dart';
 import 'package:formbricks/src/widgets/survey_html.dart';
 
-TSurvey _survey([Map<String, dynamic>? extra]) => TSurvey.fromJson({
-  'id': 's1',
-  'questions': [
-    {'headline': 'Hi'},
-  ],
-  ...?extra,
-});
+Map<String, Object?> _props([Map<String, Object?> extra = const {}]) => {
+  'survey': {
+    'id': 's1',
+    'questions': [
+      {'headline': 'Hi'},
+    ],
+  },
+  'appUrl': 'https://app.formbricks.com',
+  'workspaceId': 'wsp_1',
+  'isBrandingEnabled': true,
+  'languageCode': 'default',
+  'hiddenFieldsRecord': <String, Object?>{},
+  ...extra,
+};
 
-SurveyHtmlOptions _opts({
-  TSurvey? survey,
-  String appUrl = 'https://app.formbricks.com',
-  Map<String, dynamic>? styling,
-  String? placement,
-  bool? clickOutside,
-  String? overlay,
-  bool branding = true,
-  String languageCode = 'default',
-  String? contactId,
-  Map<String, Object> hiddenFieldsRecord = const <String, Object>{},
-}) => SurveyHtmlOptions(
-  survey: survey ?? _survey(),
-  appUrl: appUrl,
-  workspaceId: 'wsp_1',
-  isBrandingEnabled: branding,
-  languageCode: languageCode,
-  styling: styling,
-  placement: placement,
-  clickOutside: clickOutside,
-  overlay: overlay,
-  contactId: contactId,
-  hiddenFieldsRecord: hiddenFieldsRecord,
-);
+String _html([
+  Map<String, Object?> extra = const {},
+  String appearance = 'light',
+]) => buildSurveyHtml(_props(extra), appearance: appearance);
 
 void main() {
   group('buildSurveyHtml', () {
     test(
       'includes script url, renderSurvey, all 5 callbacks, shim & window.open',
       () {
-        final html = buildSurveyHtml(_opts());
+        final html = _html();
         expect(html, contains('https://app.formbricks.com/js/surveys.umd.cjs'));
         expect(html, contains('const runtime = window.formbricksSurveys'));
         expect(html, contains('runtime.renderSurvey'));
@@ -57,10 +43,13 @@ void main() {
     );
 
     test('bridges onFinished and hands it to renderSurvey', () {
-      final html = buildSurveyHtml(_opts());
+      final html = _html();
 
-      expect(html, contains('function onFinished()'));
-      expect(html, contains('postFormbricksMessage({ onFinished: true })'));
+      expect(html, contains('function onFinished(responseId)'));
+      expect(
+        html,
+        contains('postFormbricksMessage({ onFinished: true, responseId'),
+      );
 
       // Defining the shim is not enough — the runtime only calls it if it is
       // listed in the props object, so assert it inside that block.
@@ -74,44 +63,34 @@ void main() {
       expect(propsBlock, contains('onClose,'));
     });
 
-    test('forwards the interaction-refresh gate to the runtime payload', () {
-      final html = buildSurveyHtml(
-        _opts(
-          survey: _survey({
-            'interactionRefresh': {
-              'onDisplay': true,
-              'onResponse': false,
-              'onFinished': true,
-            },
-          }),
-        ),
+    test('a renderer load error, timeout or throw fails the show', () {
+      final html = _html();
+      final start = html.indexOf('function closeOnError');
+      final closeOnError = html.substring(
+        start,
+        html.indexOf('function loadSurvey', start),
       );
 
-      expect(html, contains('"interactionRefresh"'));
-      expect(html, contains('"onFinished":true'));
-    });
-
-    test('script and runtime failures close the survey route', () {
-      final html = buildSurveyHtml(_opts());
-      const timeoutClose =
-          "closeOnError('Timed out loading Formbricks Surveys library.')";
-
-      expect(html, contains('function closeOnError'));
       expect(html, contains('let closedForError = false'));
       expect(html, contains('if (!closedForError) loadSurvey()'));
-      expect(html, contains('postFormbricksMessage({ onClose: true })'));
-      expect(html, contains("typeof runtime.renderSurvey !== 'function'"));
-      expect(html, contains('script.onerror = (error) =>'));
-      expect(html, contains('scriptLoadTimeout'));
-      expect(html, contains(timeoutClose));
+      // Failed, not closed: SDK Core doesn't count a failed show.
       expect(
-        html,
-        contains("closeOnError('Failed to render Formbricks survey:'"),
+        closeOnError,
+        contains('postFormbricksMessage({ onFailed: true, reason: reason })'),
       );
+      expect(closeOnError, isNot(contains('onClose')));
+      for (final reason in [
+        'the survey renderer failed to load',
+        'the survey renderer did not load within 15 s',
+        'the survey renderer is unavailable',
+        'the survey renderer threw',
+      ]) {
+        expect(html, contains("closeOnError('$reason'"));
+      }
     });
 
     test('reports the render once renderSurvey has returned', () {
-      final html = buildSurveyHtml(_opts());
+      final html = _html();
       final render = html.indexOf('runtime.renderSurvey(surveyProps);');
       final rendered = html.indexOf(
         'postFormbricksMessage({ onSurveyRendered: true })',
@@ -122,53 +101,38 @@ void main() {
     });
 
     test('console bridge forwards multiple log arguments', () {
-      final html = buildSurveyHtml(_opts());
+      final html = _html();
 
       expect(html, contains('(...logs) => consoleLog'));
       expect(html, contains("logs.map(stringifyLog).join(' ')"));
     });
 
-    test('embeds the full survey JSON incl. unmodelled fields', () {
-      final html = buildSurveyHtml(
-        _opts(survey: _survey({'customField': 'XYZ'})),
-      );
-      expect(html, contains('customField'));
-      expect(html, contains('XYZ'));
-    });
-
-    test('omits null styling / placement / contactId keys', () {
-      final html = buildSurveyHtml(_opts());
-      expect(html, isNot(contains('"styling"')));
-      expect(html, isNot(contains('"placement"')));
-      expect(html, isNot(contains('"contactId"')));
-    });
-
-    test('passes through resolved settings-derived options', () {
-      final html = buildSurveyHtml(
-        _opts(
-          styling: {'brandColor': 'x'},
-          placement: 'center',
-          clickOutside: true,
-          overlay: 'dark',
-          contactId: 'c1',
-        ),
-      );
+    test("passes SDK Core's props through unchanged", () {
+      final html = _html({
+        'placement': 'center',
+        'overlay': 'dark',
+        'contactId': 'c1',
+        'styling': {'brandColor': 'x'},
+        'customCss': {
+          'workspace': {'dark': '.a{color:red}'},
+        },
+        'futureField': 'XYZ',
+      });
       expect(html, contains('"placement":"center"'));
       expect(html, contains('"overlay":"dark"'));
-      expect(html, contains('"clickOutside":true'));
-      expect(html, contains('"isBrandingEnabled":true'));
       expect(html, contains('"contactId":"c1"'));
       expect(html, contains('"styling":{"brandColor":"x"}'));
+      expect(
+        html,
+        contains('"customCss":{"workspace":{"dark":".a{color:red}"}}'),
+      );
+      expect(html, contains('"futureField":"XYZ"'));
     });
 
     test('neutralizes a </script> breakout in survey content', () {
-      final html = buildSurveyHtml(
-        _opts(
-          survey: _survey({
-            'headline': '</script><img src=x onerror=alert(1)>',
-          }),
-        ),
-      );
+      final html = _html({
+        'survey': {'headline': '</script><img src=x onerror=alert(1)>'},
+      });
       // The raw breakout sequence must not survive.
       expect(html.contains('</script><img'), isFalse);
       // The opening <img tag must be escaped (no raw "<img" anywhere).
@@ -181,78 +145,20 @@ void main() {
     });
 
     test('invalid appUrl → empty doc with no renderSurvey', () {
-      final html = buildSurveyHtml(_opts(appUrl: 'ftp://x.com'));
+      final html = _html({'appUrl': 'ftp://x.com'});
       expect(html, isNot(contains('renderSurvey')));
       expect(html, contains('Formbricks WebView Survey'));
     });
   });
 
-  group('hiddenFieldsRecord', () {
-    test('rides the render options raw, including keys the survey ignores', () {
-      // The Embedded Data bag (ENG-1844/2472) uses the options blob that already
-      // exists — no new bridge message. The SDK does no filtering of its own:
-      // the renderer owns the allow-list, so an undeclared key must survive the
-      // trip and be dropped there, not here.
-      final html = buildSurveyHtml(
-        _opts(
-          hiddenFieldsRecord: const {
-            'plan': 'pro',
-            'notDeclaredBySurvey': 'kept — the renderer decides, not the SDK',
-          },
-        ),
-      );
-
-      expect(html, contains('"hiddenFieldsRecord":{'));
-      expect(html, contains('"plan":"pro"'));
-      expect(html, contains('"notDeclaredBySurvey"'));
-    });
-
-    test('is an empty object when the host set nothing', () {
-      expect(buildSurveyHtml(_opts()), contains('"hiddenFieldsRecord":{}'));
-    });
-  });
-
-  group('appearance and customCss', () {
-    String optionsJson(SurveyHtmlOptions o) => buildSurveyHtml(o);
-
-    test('hands the resolved appearance to renderSurvey', () {
-      final options = SurveyHtmlOptions(
-        survey: _survey(),
-        appUrl: 'https://app.formbricks.com',
-        workspaceId: 'wsp_1',
-        isBrandingEnabled: true,
-        languageCode: 'default',
+  group('appearance', () {
+    test("replaces SDK Core's appearance with the resolved one", () {
+      final options = rendererOptions(
+        _props({'appearance': 'system'}),
         appearance: 'dark',
       );
-      expect(options.toRenderOptions()['appearance'], 'dark');
-      expect(optionsJson(options), contains('"appearance":"dark"'));
-    });
-
-    test('forwards customCss, and sends no key when there is none', () {
-      final withCss = SurveyHtmlOptions(
-        survey: _survey(),
-        appUrl: 'https://app.formbricks.com',
-        workspaceId: 'wsp_1',
-        isBrandingEnabled: true,
-        languageCode: 'default',
-        customCss: const {
-          'workspace': {'dark': '.a{color:red}'},
-        },
-      );
-      expect(withCss.toRenderOptions()['customCss'], {
-        'workspace': {'dark': '.a{color:red}'},
-      });
-      expect(_opts().toRenderOptions().containsKey('customCss'), isFalse);
-    });
-
-    test('TSurvey exposes its compiled customCss', () {
-      expect(
-        _survey({
-          'customCss': {'light': '.x{}'},
-        }).customCss,
-        {'light': '.x{}'},
-      );
-      expect(_survey().customCss, isNull);
+      expect(options['appearance'], 'dark');
+      expect(_html({}, 'dark'), contains('"appearance":"dark"'));
     });
   });
 }
