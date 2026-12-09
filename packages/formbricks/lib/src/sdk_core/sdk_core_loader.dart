@@ -402,11 +402,14 @@ class SdkCoreLoader implements SdkCoreLoading {
     final actual = sha256Hex(bytes);
     if (actual == copy.sha256) return bytes;
     final stored = store.copyInfo(appUrl);
-    final fallback = isFirstStart
-        ? 'the bundled copy runs instead'
-        : stored == null
-        ? 'the bundled copy stays in use'
-        : 'the stored SDK Core ${stored.version} stays in use';
+    final String fallback;
+    if (isFirstStart) {
+      fallback = 'the bundled copy runs instead';
+    } else if (stored == null) {
+      fallback = 'the bundled copy stays in use';
+    } else {
+      fallback = 'the stored SDK Core ${stored.version} stays in use';
+    }
     Logger.error(
       'SDK Core ${copy.version} failed the hash check: the manifest says '
       "${copy.sha256}, the download is $actual. It doesn't run; $fallback.",

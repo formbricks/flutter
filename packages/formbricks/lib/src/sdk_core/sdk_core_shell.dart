@@ -278,25 +278,27 @@ class SdkCoreShell {
       case SdkCoreState.idle || SdkCoreState.loading:
         _waiting.add(call);
         if (host == null) _answerWithoutWidget(call);
-        if (_waiting.length > 100) {
-          // Never a `setup`: SDK Core refuses every other call until one ran.
-          final dropped = _waiting.firstWhere(
-            (call) => call.name != 'setup',
-            orElse: () => _waiting.first,
-          );
-          _waiting.remove(dropped);
-          Logger.warn(
-            'Dropped "${dropped.name}": 100 calls already wait for SDK Core',
-          );
-          dropped.finish(
-            const SdkCoreAnswer.error(
-              SdkCoreAnswer.dropped,
-              'Too many calls waited for SDK Core',
-            ),
-          );
-        }
+        if (_waiting.length > 100) _dropOneWaitingCall();
     }
     return call.answer.future;
+  }
+
+  void _dropOneWaitingCall() {
+    // Never a `setup`: SDK Core refuses every other call until one ran.
+    final dropped = _waiting.firstWhere(
+      (call) => call.name != 'setup',
+      orElse: () => _waiting.first,
+    );
+    _waiting.remove(dropped);
+    Logger.warn(
+      'Dropped "${dropped.name}": 100 calls already wait for SDK Core',
+    );
+    dropped.finish(
+      const SdkCoreAnswer.error(
+        SdkCoreAnswer.dropped,
+        'Too many calls waited for SDK Core',
+      ),
+    );
   }
 
   /// What the survey page did for [show]: `survey.displayCreated`,

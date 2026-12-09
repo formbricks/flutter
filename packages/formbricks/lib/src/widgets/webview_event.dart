@@ -134,12 +134,14 @@ List<WebViewEvent> parseWebViewEvents(String raw) {
   if (map['onOpenExternalURL'] == true) {
     events.add(OpenExternalUrlEvent(_externalUrl(map)!));
   }
-  if (map['onFailed'] == true) {
-    final reason = map['reason'];
-    events.add(FailedEvent(reason is String ? reason : 'the survey failed'));
-  }
+  if (map['onFailed'] == true) events.add(FailedEvent(_failureReason(map)));
   if (map['onClose'] == true) events.add(const CloseEvent());
   return events;
+}
+
+String _failureReason(Map<String, dynamic> map) {
+  final reason = map['reason'];
+  return reason is String ? reason : 'the survey failed';
 }
 
 Map<String, dynamic>? _decodeMessage(String raw) {
