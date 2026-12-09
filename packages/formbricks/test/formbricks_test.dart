@@ -7,7 +7,6 @@ import 'package:formbricks/formbricks.dart';
 import 'package:formbricks/src/common/appearance.dart';
 import 'package:formbricks/src/sdk_core/sdk_core_storage.dart';
 import 'package:formbricks/src/sdk_version.dart';
-import 'package:formbricks/src/survey/embedded_data.dart';
 import 'package:formbricks/src/widgets/formbricks_widget.dart'
     show replayMemoryState, sdkCoreShell;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -30,7 +29,6 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
-    EmbeddedDataStore.instance.clear();
     t = TestShell(onReady: replayMemoryState);
     sdkCoreShell = t.shell..appUrl = 'https://app.formbricks.test';
     t.shell.mount(Object());
@@ -172,6 +170,63 @@ void main() {
       });
     });
 
+    test(
+      'a later call returns at once too, and goes out after the setup',
+      () async {
+        await Formbricks.setup(appUrl: 'https://app.x', workspaceId: 'wsp');
+        await Formbricks.setUserId('user-1');
+
+        await mountAndStart();
+        expect(
+          [for (final c in bare.engine.sentOfType('command')) c['name']],
+          ['setup', 'setUserId'],
+        );
+      },
+    );
+
+    test(
+      'Embedded Data set with nothing waiting still goes out on the next mount',
+      () async {
+        Formbricks.setEmbeddedData({'plan': 'pro'});
+        Formbricks.clearEmbeddedData('screen');
+
+        await mountAndStart();
+        expect(
+          [
+            for (final c in bare.engine.sentOfType('command'))
+              [c['name'], c['args']],
+          ],
+          [
+            [
+              'setEmbeddedData',
+              {
+                'data': {'plan': 'pro'},
+              },
+            ],
+            [
+              'clearEmbeddedData',
+              {'key': 'screen'},
+            ],
+          ],
+        );
+      },
+    );
+
+    test(
+      'Embedded Data set after a waiting user switch goes after it',
+      () async {
+        await Formbricks.setup(appUrl: 'https://app.x', workspaceId: 'wsp');
+        unawaited(Formbricks.setUserId('second'));
+        Formbricks.setEmbeddedData({'new': 2});
+
+        await mountAndStart();
+        expect(
+          [for (final c in bare.engine.sentOfType('command')) c['name']],
+          ['setup', 'setUserId', 'setEmbeddedData'],
+        );
+      },
+    );
+
     test("logs SDK Core's failure, which it can't return", () async {
       await Formbricks.setup(appUrl: 'https://app.x', workspaceId: 'wsp');
       final command = await mountAndStart();
@@ -295,109 +350,37 @@ void main() {
     },
   );
 
-  group('Embedded Data', () {
-    test(
-      'goes to a running SDK Core, and every new one gets the bag first',
-      () async {
-        Formbricks.setEmbeddedData({
-          'plan': 'pro',
-          'gone': null,
-          'bad': double.nan,
-        });
-        Formbricks.clearEmbeddedData('plan');
-        Formbricks.setEmbeddedData({'seats': 3});
-        await settle();
-        expect(
-          [for (final c in engine.sentOfType('command')) c['args']],
+  test(
+    'Embedded Data goes to SDK Core in order, and is not replayed on ready',
+    () async {
+      Formbricks.setEmbeddedData({
+        'plan': 'pro',
+        'gone': null,
+        'bad': double.nan,
+      });
+      Formbricks.clearEmbeddedData('plan');
+      Formbricks.clearEmbeddedData();
+      await settle();
+      expect(
+        [
+          for (final c in engine.sentOfType('command')) [c['name'], c['args']],
+        ],
+        [
           [
+            'setEmbeddedData',
             {
               'data': {'plan': 'pro', 'gone': null},
             },
-            {'key': 'plan'},
-            {
-              'data': {'seats': 3},
-            },
           ],
-        );
-        final (name, args) = replayMemoryState().single;
-        expect(name, 'setEmbeddedData');
-        expect(args, {
-          'data': {'seats': 3},
-        });
-      },
-    );
-
-    test(
-      'a different user clears the copy at once, so data set right after survives',
-      () async {
-        engine.fromCore({
-          'type': 'storage.save',
-          'value': '{"user":{"data":{"userId":"first"}}}',
-        });
-        Formbricks.setEmbeddedData({'old': 1});
-        unawaited(Formbricks.setUserId('second'));
-        Formbricks.setEmbeddedData({'new': 2});
-        await settle();
-        expect(replayMemoryState().single.$2, {
-          'data': {'new': 2},
-        });
-      },
-    );
-
-    test(
-      'logout and a different user clear the copy; a first identification keeps it',
-      () async {
-        Formbricks.setEmbeddedData({'plan': 'pro'});
-        await run(() => Formbricks.setUserId('first'));
-        expect(replayMemoryState(), isNotEmpty);
-
-        // SDK Core saved the identified user.
-        engine.fromCore({
-          'type': 'storage.save',
-          'value': '{"user":{"data":{"userId":"first"}}}',
-        });
-        await run(() => Formbricks.setUserId('first'));
-        expect(replayMemoryState(), isNotEmpty);
-        await run(() => Formbricks.setUserId('second'));
-        expect(replayMemoryState(), isEmpty);
-
-        Formbricks.setEmbeddedData({'plan': 'pro'});
-        await run(Formbricks.logout);
-        expect(replayMemoryState(), isEmpty);
-      },
-    );
-  });
-
-  test(
-    'Embedded Data set after a user switch that waits for SDK Core stays, and goes after it',
-    () async {
-      SharedPreferences.setMockInitialValues({
-        SdkCoreStorage.key: '{"user":{"data":{"userId":"first"}}}',
-      });
-      final fresh = TestShell(onReady: replayMemoryState);
-      sdkCoreShell = fresh.shell..appUrl = 'https://app.formbricks.test';
-      fresh.shell.mount(Object());
-      await settle();
-
-      unawaited(Formbricks.setUserId('second'));
-      Formbricks.setEmbeddedData({'new': 2});
-      await settle();
-      expect(replayMemoryState().single.$2, {
-        'data': {'new': 2},
-      });
-
-      fresh.engine.boot();
-      await settle();
-      fresh.engine.ready();
-      await settle();
-      final commands = fresh.engine.sentOfType('command');
-      expect(
-        [for (final c in commands) c['name']],
-        ['setEmbeddedData', 'setUserId', 'setEmbeddedData'],
+          [
+            'clearEmbeddedData',
+            {'key': 'plan'},
+          ],
+          ['clearEmbeddedData', <String, Object?>{}],
+        ],
       );
-      expect(commands.last['args'], {
-        'data': {'new': 2},
-      });
+      // A new SDK Core gets the bag in `start`, from the last one.
+      expect(replayMemoryState(), isEmpty);
     },
   );
 

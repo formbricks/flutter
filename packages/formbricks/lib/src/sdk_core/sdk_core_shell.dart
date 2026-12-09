@@ -73,27 +73,35 @@ class _Call {
   final Map<String, Object?> args;
   final Completer<SdkCoreAnswer> answer = Completer<SdkCoreAnswer>();
 
-  // Ends the call if no widget mounts in time.
-  Timer? noWidget;
+  // Answered when it was made, as no widget was mounted: SDK Core's answer
+  // can only be logged.
+  bool answeredEarly = false;
 
   void finish(SdkCoreAnswer result) {
-    noWidget?.cancel();
-    if (!answer.isCompleted) answer.complete(result);
+    if (!answeredEarly) {
+      if (!answer.isCompleted) answer.complete(result);
+      return;
+    }
+    if (result.code == null) return;
+    final failure = '${result.code}: ${result.message}';
+    if (name == 'setup') return Logger.error('Initialization failed: $failure');
+    Logger.debug('$name failed: $failure');
   }
 }
 
 /// The Flutter shell around SDK Core (spec sections 3, 5 and 7). SDK Core
 /// runs in an engine that the mounted `Formbricks` widget hosts, and the shell
-/// does only what SDK Core asks: save a string, make an HTTP call to the app
-/// URL's origin, show a survey and write a log line. Every rule about surveys,
-/// users and the workspace lives in SDK Core.
+/// does only what SDK Core asks: save a string, hold one in memory, make an
+/// HTTP call to the app URL's origin, show a survey and write a log line. Every
+/// rule about surveys, users, the workspace and Embedded Data lives in SDK
+/// Core.
 ///
 /// Lifecycle, the same as the React Native shell's:
 /// - Each mount of the hosting widget starts SDK Core afresh from the saved
 ///   string; unmounting sends `stop` and drops the engine. Commands wait for
-///   `ready`, up to 100 (the oldest is dropped with a warning), so a `setup()`
-///   made before the widget mounts waits for it. A call ends as `not_setup` if
-///   no widget mounts within 10 s, or when the last widget unmounts.
+///   `ready`, up to 100 (the oldest is dropped with a warning). With no widget
+///   mounted, a call completes at once and waits for the next mount; a waiting
+///   `setup` goes out first on `ready`.
 /// - A downloaded copy that throws during `start`, sends no `ready` within
 ///   10 s, speaks another protocol or fails once its code runs gives way to
 ///   the bundled copy in the same session; the Loader deletes it and marks its
@@ -162,14 +170,19 @@ class SdkCoreShell {
   Map<String, Object?>? _lastSetup;
   bool _setUpAgain = false;
 
-  // A `logout` SDK Core took but never answered before its engine went: the
-  // next engine gets it again, or the next start would bring the user back.
-  bool _resendLogout = false;
+  // Calls SDK Core took but never answered before its engine went, whose
+  // effect lives only in its state: a `logout` (or the next start would bring
+  // the user back) and Embedded Data writes (SDK Core sends `memory.save`
+  // before it answers one). The next engine gets them again, in order.
+  List<(String, Map<String, Object?>)> _resend = [];
 
   // An engine that dies after `ready` starts again once per load.
   bool _mayRestart = true;
 
-  static const Duration _noWidgetWait = Duration(seconds: 10);
+  // The last `memory.save` value: what SDK Core keeps only in memory (the
+  // Embedded Data bag), handed to the next copy in `start`. Never written to
+  // disk, and never read here.
+  String? _memory;
 
   SdkCoreState _state = SdkCoreState.idle;
   final List<Object> _hosts = [];
@@ -200,9 +213,6 @@ class SdkCoreShell {
   void mount(Object widget) {
     _hosts.add(widget);
     if (_hosts.length > 1) return;
-    for (final call in _waiting) {
-      call.noWidget?.cancel();
-    }
     unawaited(_load());
   }
 
@@ -218,8 +228,8 @@ class SdkCoreShell {
       _stop();
       _setUpAgain = host != null;
       if (host != null) return unawaited(_load());
-      if (_resendLogout || _hasLogout(_waiting)) _forgetSavedState();
-      _failWaiting('No Formbricks widget is mounted');
+      if (_resend.any((call) => call.$1 == 'logout')) _forgetSavedState();
+      _waiting.forEach(_answerWithoutWidget);
     });
   }
 
@@ -250,22 +260,7 @@ class SdkCoreShell {
         _send(call);
       case SdkCoreState.idle || SdkCoreState.loading:
         _waiting.add(call);
-        if (host == null) {
-          call.noWidget = Timer(_noWidgetWait, () {
-            if (host == null && _waiting.remove(call)) {
-              if (name == 'logout') {
-                _forgetSavedState();
-                return call.finish(const SdkCoreAnswer.ok());
-              }
-              call.finish(
-                const SdkCoreAnswer.error(
-                  'not_setup',
-                  'No Formbricks widget mounted within 10 s',
-                ),
-              );
-            }
-          });
-        }
+        if (host == null) _answerWithoutWidget(call);
         if (_waiting.length > 100) {
           final dropped = _waiting.removeFirst();
           Logger.warn(
@@ -440,10 +435,11 @@ class SdkCoreShell {
     return {
       'type': 'start',
       'protocol': sdkCoreProtocol,
-      'features': <String>[],
+      'features': ['memory'],
       'platform': 'flutter',
       'sdkVersion': sdkVersion,
       'saved': saved,
+      'memory': ?_memory,
       'logLevel': debug ? 'debug' : 'error',
       'debug': debug,
     };
@@ -456,7 +452,7 @@ class SdkCoreShell {
     _mayRestart = false;
     Logger.error('$failure. SDK Core starts again.');
     _setUpAgain = true;
-    if (_hasLogout(_inFlight.values)) _resendLogout = true;
+    _keepUnanswered();
     _tearDown();
     _failInFlight(failure);
     _state = SdkCoreState.loading;
@@ -466,7 +462,9 @@ class SdkCoreShell {
   void _breakDown(String reason) {
     Logger.error('$reason. Surveys stay off until the next setup.');
     final logoutLost =
-        _resendLogout || _hasLogout(_inFlight.values) || _hasLogout(_waiting);
+        _resend.any((call) => call.$1 == 'logout') ||
+        _hasLogout(_inFlight.values) ||
+        _hasLogout(_waiting);
     if (logoutLost) _forgetSavedState();
     _tearDown();
     _state = SdkCoreState.broken;
@@ -480,12 +478,29 @@ class SdkCoreShell {
   /// saved string is SDK Core's and the shell can't take the user out of it
   /// alone, so all of it goes, and the next setup fetches the workspace again.
   void _forgetSavedState() {
-    _resendLogout = false;
+    // What a lost logout would have cleared; writes made after it stay.
+    final lastLogout = _resend.lastIndexWhere((call) => call.$1 == 'logout');
+    _resend = _resend.sublist(lastLogout + 1);
+    _memory = null;
     unawaited(storage.remove());
   }
 
   static bool _hasLogout(Iterable<_Call> calls) =>
       calls.any((call) => call.name == 'logout');
+
+  static const _resentAfterRestart = {
+    'logout',
+    'setEmbeddedData',
+    'clearEmbeddedData',
+  };
+
+  void _keepUnanswered() {
+    for (final call in _inFlight.values) {
+      if (_resentAfterRestart.contains(call.name)) {
+        _resend.add((call.name, call.args));
+      }
+    }
+  }
 
   void _failInFlight(String reason) {
     for (final call in _inFlight.values) {
@@ -507,7 +522,7 @@ class SdkCoreShell {
     _post({'type': 'stop'});
     final source = _source;
     if (source != null) loader.didStop(source);
-    if (_hasLogout(_inFlight.values)) _resendLogout = true;
+    _keepUnanswered();
     _tearDown();
     _state = SdkCoreState.idle;
     _appUrlFromSetup = false;
@@ -559,6 +574,8 @@ class SdkCoreShell {
         }
       case 'storage.remove':
         unawaited(storage.remove());
+      case 'memory.save':
+        if (message['value'] case final String value) _memory = value;
       case 'http.request':
         final generation = _generation;
         unawaited(
@@ -607,16 +624,30 @@ class SdkCoreShell {
     _setUpAgain = false;
     final replay = [
       if (_lastSetup case final setup? when setUp) ('setup', setup),
-      if (_resendLogout) ('logout', const <String, Object?>{}),
+      ..._resend,
       ...?onReady?.call(),
     ];
-    _resendLogout = false;
+    _resend = [];
     for (final (name, args) in replay) {
       _send(_Call('call-${++_nextId}', name, args));
     }
-    while (_waiting.isNotEmpty) {
-      _send(_waiting.removeFirst());
-    }
+    // SDK Core answers `not_setup` to anything sent before its setup, and
+    // calls made while no widget was mounted wait ahead of the next mount's.
+    final waiting = [..._waiting];
+    _waiting.clear();
+    waiting.where((call) => call.name == 'setup').forEach(_send);
+    waiting.where((call) => call.name != 'setup').forEach(_send);
+  }
+
+  /// 1.3.x ran without UI, so an app may await a call where no widget is
+  /// mounted. The call completes now and stays queued for the next mount; a
+  /// `logout` clears the saved string now too, so the user is logged out even
+  /// if the app stops before then.
+  void _answerWithoutWidget(_Call call) {
+    if (call.answeredEarly) return;
+    if (call.name == 'logout') _forgetSavedState();
+    call.finish(const SdkCoreAnswer.ok());
+    call.answeredEarly = true;
   }
 
   void _settle(Map<String, Object?> message) {

@@ -28,12 +28,17 @@ void main() {
     host = Object();
   });
 
-  /// Mounts [t] and lets its engine boot, without `ready`.
-  FakeEngine boot(TestShell t, FakeAsync async) {
+  /// Mounts [t] without booting its engine.
+  void mount(TestShell t, FakeAsync async) {
     t.shell
       ..appUrl = _appUrl
       ..mount(host);
     async.flushMicrotasks();
+  }
+
+  /// Mounts [t], if not yet, and lets its engine boot, without `ready`.
+  FakeEngine boot(TestShell t, FakeAsync async) {
+    if (t.shell.host == null) mount(t, async);
     t.engine.boot();
     async.flushMicrotasks();
     return t.engine;
@@ -62,7 +67,7 @@ void main() {
             {
               'type': 'start',
               'protocol': 1,
-              'features': <Object?>[],
+              'features': ['memory'],
               'platform': 'flutter',
               'sdkVersion': sdkVersion,
               'saved': 'saved',
@@ -93,40 +98,96 @@ void main() {
       });
     });
 
-    test('a call waits 10 s for a widget to mount, then ends as not_setup', () {
-      fakeAsync((async) {
-        final t = TestShell();
-        final late = collect(t.shell.call('track', {'code': 'late'}));
-        async.elapse(const Duration(seconds: 9));
-        expect(late, isEmpty);
-        async.elapse(const Duration(seconds: 1));
-        expect(late.single.code, 'not_setup');
+    // 1.3.x ran without UI, so an app may await a call where no widget is
+    // mounted.
+    test(
+      'with no widget mounted, a call completes at once and goes out on the next mount',
+      () {
+        fakeAsync((async) {
+          final t = TestShell();
+          final early = collect(t.shell.call('track', {'code': 'a'}));
+          async.flushMicrotasks();
+          expect(early.single.code, isNull);
 
-        final inTime = collect(t.shell.call('track', {'code': 'in time'}));
-        async.elapse(const Duration(seconds: 9));
-        final engine = boot(t, async)..ready();
-        async.elapse(const Duration(minutes: 1));
-        expect(inTime, isEmpty);
-        expect(engine.sentOfType('command').single['args'], {
-          'code': 'in time',
+          async.elapse(const Duration(minutes: 1));
+          final engine = boot(t, async)..ready();
+          expect(engine.sentOfType('command').single['args'], {'code': 'a'});
         });
+      },
+    );
+
+    test('SDK Core\'s later answer to such a call is only logged', () {
+      fakeAsync((async) {
+        final t = TestShell();
+        t.shell.call('setup', {'appUrl': _appUrl});
+        final engine = boot(t, async)..ready();
+        final lines = _captureLogs(() {
+          engine.fromCore({
+            'type': 'command.result',
+            'id': engine.sentOfType('command').single['id'],
+            'error': {'code': 'network_error', 'message': 'offline'},
+          });
+        });
+        expect(
+          lines,
+          contains(contains('Initialization failed: network_error: offline')),
+        );
       });
     });
 
-    test('waiting calls end as not_setup when the last widget unmounts', () {
+    test('a logout with no widget mounted clears the saved string at once', () {
       fakeAsync((async) {
         final t = TestShell();
-        boot(t, async);
-        final waiting = collect(t.shell.call('track', {'code': 'a'}));
-        t.shell.unmount(host);
+        t.shell.storage.save('user-1');
+        final logout = collect(t.shell.call('logout'));
         async.flushMicrotasks();
-        expect(waiting.single.code, 'not_setup');
+        expect(logout.single.code, isNull);
+
+        String? saved = 'not read';
+        t.shell.storage.read().then((value) => saved = value);
+        async.flushMicrotasks();
+        expect(saved, isNull);
       });
     });
+
+    test(
+      'a waiting setup goes out first, since SDK Core refuses anything sent before it',
+      () {
+        fakeAsync((async) {
+          final t = TestShell();
+          t.shell
+            ..call('track', {'code': 'a'})
+            ..call('setup', {'appUrl': _appUrl});
+          final engine = boot(t, async)..ready();
+          expect(
+            [for (final c in engine.sentOfType('command')) c['name']],
+            ['setup', 'track'],
+          );
+        });
+      },
+    );
+
+    test(
+      'the last widget unmounting completes the waiting calls and keeps them for the next mount',
+      () {
+        fakeAsync((async) {
+          final t = TestShell();
+          boot(t, async);
+          final waiting = collect(t.shell.call('track', {'code': 'a'}));
+          t.shell.unmount(host);
+          async.flushMicrotasks();
+          expect(waiting.single.code, isNull);
+
+          final engine = boot(t, async)..ready();
+          expect(engine.sentOfType('command').single['args'], {'code': 'a'});
+        });
+      },
+    );
 
     test('keeps the newest 100 waiting calls and drops the oldest', () {
       fakeAsync((async) {
         final t = TestShell();
+        mount(t, async);
         final answers = [
           for (var i = 1; i <= 101; i++)
             collect(t.shell.call('track', {'code': '$i'})),
@@ -149,19 +210,14 @@ void main() {
       fakeAsync((async) {
         final t = TestShell(
           onReady: () => [
-            (
-              'setEmbeddedData',
-              {
-                'data': <String, Object?>{'plan': 'pro'},
-              },
-            ),
+            ('setAppearance', {'appearance': 'dark'}),
           ],
         );
         t.shell.call('track', {'code': 'a'});
         final engine = boot(t, async)..ready();
         expect(
           [for (final c in engine.sentOfType('command')) c['name']],
-          ['setEmbeddedData', 'track'],
+          ['setAppearance', 'track'],
         );
       });
     });
@@ -202,6 +258,7 @@ void main() {
           _Storage(() async => throw StateError('no')),
           loader,
         );
+        mount(t, async);
         final answer = collect(t.shell.call('track', {'code': 'a'}));
         boot(t, async);
         expect(t.shell.state, SdkCoreState.broken);
@@ -237,6 +294,7 @@ void main() {
             _Storage(() => Completer<String?>().future),
             loader,
           );
+          mount(t, async);
           final answer = collect(t.shell.call('track', {'code': 'a'}));
           boot(t, async);
           async.elapse(const Duration(seconds: 10));
@@ -265,6 +323,7 @@ void main() {
       () {
         fakeAsync((async) {
           final t = TestShell();
+          mount(t, async);
           final answer = collect(t.shell.call('track', {'code': 'a'}));
           final engine = boot(t, async);
           async.elapse(const Duration(seconds: 9));
@@ -295,9 +354,9 @@ void main() {
     test('an engine that never comes up in 30 s is broken without a stop', () {
       fakeAsync((async) {
         final t = TestShell();
-        final answer = collect(t.shell.call('track', {'code': 'a'}));
         t.shell.mount(host);
         async.flushMicrotasks();
+        final answer = collect(t.shell.call('track', {'code': 'a'}));
         async.elapse(const Duration(seconds: 29));
         expect(t.shell.state, SdkCoreState.loading);
         async.elapse(const Duration(seconds: 1));
@@ -309,9 +368,9 @@ void main() {
     test('a slow page load (a cold WebView) still starts SDK Core', () {
       fakeAsync((async) {
         final t = TestShell();
-        final answer = collect(t.shell.call('track', {'code': 'a'}));
         t.shell.mount(host);
         async.flushMicrotasks();
+        final answer = collect(t.shell.call('track', {'code': 'a'}));
         async.elapse(const Duration(seconds: 20));
         t.engine.boot();
         async.flushMicrotasks();
@@ -326,6 +385,7 @@ void main() {
     test('another protocol is refused', () {
       fakeAsync((async) {
         final t = TestShell();
+        mount(t, async);
         final answer = collect(t.shell.call('track', {'code': 'a'}));
         boot(t, async).ready(protocol: 2);
         expect(t.engine.sentOfType('command'), isEmpty);
@@ -339,6 +399,7 @@ void main() {
       () {
         fakeAsync((async) {
           final t = TestShell();
+          mount(t, async);
           final answer = collect(t.shell.call('track', {'code': 'a'}));
           boot(t, async).listener!.onThrow('boom');
           expectBroken(t, answer, async);
@@ -398,19 +459,6 @@ void main() {
     }
 
     final client = MockClient((_) async => http.Response('', 200));
-
-    test(
-      'comes from the first setup SDK Core gets, not one that timed out',
-      () {
-        fakeAsync((async) {
-          final t = TestShell(client: client);
-          t.shell.call('setup', {'appUrl': 'https://a.test'});
-          async.elapse(const Duration(seconds: 10));
-          t.shell.call('setup', {'appUrl': 'https://b.test'});
-          expectAnswered(start(t, async), 'https://b.test', async);
-        });
-      },
-    );
 
     test('comes from the first setup SDK Core gets, not one dropped', () {
       fakeAsync((async) {
@@ -548,6 +596,30 @@ void main() {
       });
     });
 
+    test(
+      "a remounted widget's new copy gets the last memory.save in start",
+      () {
+        fakeAsync((async) {
+          final t = TestShell();
+          final first = boot(t, async)..ready();
+          expect(first.sentOfType('start').single, isNot(contains('memory')));
+          first
+            ..fromCore({'type': 'memory.save', 'value': 'bag-1'})
+            ..fromCore({'type': 'memory.save', 'value': 'bag-2'});
+
+          t.shell.unmount(host);
+          async.flushMicrotasks();
+          final second = boot(t, async);
+          expect(second.sentOfType('start').single['memory'], 'bag-2');
+          // Memory only: the saved string is untouched.
+          String? read = 'not read';
+          t.shell.storage.read().then((value) => read = value);
+          async.flushMicrotasks();
+          expect(read, isNull);
+        });
+      },
+    );
+
     test('messages from an engine that has gone are dropped', () {
       fakeAsync((async) {
         final t = TestShell();
@@ -595,6 +667,51 @@ void main() {
     );
   });
 
+  test(
+    'Embedded Data writes the dead engine never answered go to the next one, in order',
+    () {
+      fakeAsync((async) {
+        final t = TestShell();
+        final first = boot(t, async)..ready();
+        t.shell.call('setup', {'appUrl': _appUrl});
+        first.answerAll();
+        t.shell.call('setEmbeddedData', {
+          'data': {'plan': 'pro'},
+        });
+        t.shell.call('clearEmbeddedData', {'key': 'seats'});
+
+        first.listener!.onFailure('its content process ended');
+        async.flushMicrotasks();
+        t.engine.boot();
+        async.flushMicrotasks();
+        t.engine.ready();
+
+        expect(
+          [
+            for (final c in t.engine.sentOfType('command'))
+              [c['name'], c['args']],
+          ],
+          [
+            [
+              'setup',
+              {'appUrl': _appUrl},
+            ],
+            [
+              'setEmbeddedData',
+              {
+                'data': {'plan': 'pro'},
+              },
+            ],
+            [
+              'clearEmbeddedData',
+              {'key': 'seats'},
+            ],
+          ],
+        );
+      });
+    },
+  );
+
   group('logout', () {
     test('with no SDK Core to run it, removes the saved state', () {
       fakeAsync((async) {
@@ -623,6 +740,55 @@ void main() {
         async.flushMicrotasks();
         expect(whileBroken.single.code, isNull);
         expect(read(), isNull);
+      });
+    });
+  });
+
+  group('logout with no SDK Core to run it drops the held memory', () {
+    Map<String, Object?> start(FakeEngine engine) =>
+        engine.sentOfType('start').single;
+
+    test('when no widget is mounted', () {
+      fakeAsync((async) {
+        final t = TestShell();
+        boot(t, async)
+          ..ready()
+          ..fromCore({'type': 'memory.save', 'value': 'bag'});
+        t.shell.unmount(host);
+        async.flushMicrotasks();
+        expect(start(boot(t, async))['memory'], 'bag');
+
+        t.shell.unmount(host);
+        async.flushMicrotasks();
+        t.shell.call('logout');
+        async.flushMicrotasks();
+        expect(start(boot(t, async)), isNot(contains('memory')));
+      });
+    });
+
+    test('when SDK Core is broken', () {
+      fakeAsync((async) {
+        final t = TestShell();
+        final first = boot(t, async)
+          ..ready()
+          ..fromCore({'type': 'memory.save', 'value': 'bag'});
+        // The first death restarts it with the memory; the second breaks it.
+        first.listener!.onFailure('its content process ended');
+        async.flushMicrotasks();
+        t.engine.boot();
+        async.flushMicrotasks();
+        expect(start(t.engine)['memory'], 'bag');
+        t.engine.listener!.onFailure('its content process ended again');
+        async.flushMicrotasks();
+        expect(t.shell.state, SdkCoreState.broken);
+
+        t.shell
+          ..call('logout')
+          ..call('setup', {'appUrl': _appUrl});
+        async.flushMicrotasks();
+        t.engine.boot();
+        async.flushMicrotasks();
+        expect(start(t.engine), isNot(contains('memory')));
       });
     });
   });
