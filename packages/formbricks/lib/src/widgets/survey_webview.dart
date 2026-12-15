@@ -224,7 +224,12 @@ class _SurveyWebViewState extends State<SurveyWebView> {
   }
 
   void _onEvent(WebViewEvent event) {
-    if (!mounted) return;
+    // The page may report these after the close, once the save returns.
+    final mayComeLate =
+        event is DisplayCreatedEvent ||
+        event is ResponseCreatedEvent ||
+        event is FinishedEvent;
+    if (!mounted && !mayComeLate) return;
     switch (event) {
       case SurveyRenderedEvent():
         // Consumed by the WebView host, which flushes any held appearance change.

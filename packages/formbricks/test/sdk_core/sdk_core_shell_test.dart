@@ -1002,8 +1002,56 @@ void main() {
           {'type': 'survey.displayCreated', 'id': 's1'},
           {'type': 'survey.responseCreated', 'id': 's1', 'responseId': 'r1'},
           {'type': 'survey.failed', 'id': 's1', 'reason': 'load error'},
+          {'type': 'survey.responseCreated', 'id': 's1', 'responseId': 'r2'},
           {'type': 'survey.finished', 'id': 's1', 'responseId': 'r1'},
         ]);
+      });
+    });
+
+    // The save can return after the respondent closed the survey; SDK Core
+    // must still count the show as answered.
+    test('a late displayCreated or responseCreated after a close is sent', () {
+      fakeAsync((async) {
+        final t = TestShell();
+        final engine = boot(t, async)..ready();
+        engine.fromCore(show('s1'));
+        final open = t.shell.survey.value!;
+        t.shell
+          ..reportSurvey(open, 'survey.closed')
+          ..reportSurvey(open, 'survey.displayCreated')
+          ..reportSurvey(open, 'survey.responseCreated', responseId: 'r1')
+          ..reportSurvey(open, 'survey.closed');
+        expect(t.shell.survey.value, isNull);
+        expect(engine.sent.where((m) => '${m['type']}'.startsWith('survey.')), [
+          {'type': 'survey.closed', 'id': 's1'},
+          {'type': 'survey.displayCreated', 'id': 's1'},
+          {'type': 'survey.responseCreated', 'id': 's1', 'responseId': 'r1'},
+        ]);
+      });
+    });
+
+    test('events for a show from before SDK Core restarted are dropped', () {
+      fakeAsync((async) {
+        final t = TestShell();
+        boot(t, async).ready();
+        t.engine.fromCore(show('s1'));
+        final open = t.shell.survey.value!;
+        t.shell.mount(Object());
+        t.shell.unmount(host);
+        async.flushMicrotasks();
+        final next = t.engine..boot();
+        async.flushMicrotasks();
+        next.ready();
+        expect(t.engines, hasLength(2));
+
+        t.shell
+          ..reportSurvey(open, 'survey.displayCreated')
+          ..reportSurvey(open, 'survey.responseCreated', responseId: 'r1')
+          ..reportSurvey(open, 'survey.finished', responseId: 'r1');
+        expect(
+          next.sent.where((m) => '${m['type']}'.startsWith('survey.')),
+          isEmpty,
+        );
       });
     });
 

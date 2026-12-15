@@ -136,6 +136,25 @@ void main() {
     expect(find.byKey(_stub), findsNothing);
   });
 
+  testWidgets('counting events that come after the close are still reported', (
+    tester,
+  ) async {
+    final host = await _present(tester);
+    host.onEvent!(const CloseEvent());
+    await tester.pumpWidget(const SizedBox());
+    host.onEvent!(const DisplayCreatedEvent());
+    host.onEvent!(const ResponseCreatedEvent('r1'));
+    host.onEvent!(const FinishedEvent('r1'));
+    host.onEvent!(const FailedEvent('late'));
+
+    expect(_reported, [
+      'survey.closed',
+      'survey.displayCreated',
+      'survey.responseCreated:r1',
+      'survey.finished:r1',
+    ]);
+  });
+
   testWidgets('a WebView load error dismisses the survey and fails the show', (
     tester,
   ) async {
