@@ -319,17 +319,13 @@ class SdkCoreShell {
     String? reason,
   }) {
     if (show._generation != _generation) return;
-    final isOpen = identical(survey.value, show);
     switch (type) {
       case 'survey.closed' || 'survey.failed':
-        if (isOpen) _endShow(type, reason: reason);
-      // May come just after the close; SDK Core still counts it.
-      case 'survey.finished':
-        _post({'type': type, 'id': show.id, 'responseId': ?responseId});
+        if (identical(survey.value, show)) _endShow(type, reason: reason);
+      // displayCreated, responseCreated and finished may come just after the
+      // close, once the save returns; SDK Core still counts them.
       default:
-        if (isOpen) {
-          _post({'type': type, 'id': show.id, 'responseId': ?responseId});
-        }
+        _post({'type': type, 'id': show.id, 'responseId': ?responseId});
     }
   }
 
