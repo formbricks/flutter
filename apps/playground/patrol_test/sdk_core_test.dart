@@ -38,6 +38,7 @@ const _resultPrefix = '[formbricks-conformance] ';
 const _checks = [
   'baseline.timers',
   'baseline.globals',
+  'start.preferredLanguages',
   'http.roundTrip',
   'http.status',
   'http.otherOrigin',
