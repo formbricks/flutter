@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show Locale;
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/foundation.dart';
@@ -259,6 +260,81 @@ void main() {
         });
       },
     );
+  });
+
+  group('preferred languages', () {
+    Map<String, Object?> startWith(List<Locale> locales) {
+      late Map<String, Object?> start;
+      fakeAsync((async) {
+        start = boot(TestShell(locales: locales), async).sent.single;
+      });
+      return start;
+    }
+
+    test('go in start as BCP-47 tags, most preferred first', () {
+      final start = startWith(const [
+        Locale('fr', 'CH'),
+        Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant'),
+        Locale('de'),
+      ]);
+      expect(start['preferredLanguages'], ['fr-CH', 'zh-Hant', 'de']);
+    });
+
+    test('drop repeats, keeping the first, and undefined languages', () {
+      final start = startWith(const [
+        Locale('und'),
+        Locale('de', 'CH'),
+        Locale('en'),
+        Locale('de', 'CH'),
+      ]);
+      expect(start['preferredLanguages'], ['de-CH', 'en']);
+    });
+
+    test('drop repeats that differ only in case, keeping the first', () {
+      final start = startWith(const [
+        Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant'),
+        Locale.fromSubtags(languageCode: 'zh', scriptCode: 'HANT'),
+        Locale('pt', 'br'),
+        Locale('pt', 'BR'),
+      ]);
+      expect(start['preferredLanguages'], ['zh-Hant', 'pt-br']);
+    });
+
+    test('are left out of start when there are none', () {
+      expect(startWith(const []), isNot(contains('preferredLanguages')));
+      expect(
+        startWith(const [Locale('und')]),
+        isNot(contains('preferredLanguages')),
+      );
+    });
+
+    test('are read again on each start', () {
+      fakeAsync((async) {
+        var locales = const [Locale('fr')];
+        final t = TestShell.from(
+          SdkCoreShell(
+            loader: const FixedLoader(
+              SdkCoreSource(
+                code: '/* core */',
+                version: '9.9.9',
+                sha256: '',
+                kind: SdkCoreSourceKind.test,
+              ),
+            ),
+            makeEngine: FakeEngine.new,
+            httpClient: MockClient((_) async => http.Response('', 404)),
+            preferredLocales: () => locales,
+          ),
+        );
+        final first = boot(t, async);
+        expect(first.sentOfType('start').single['preferredLanguages'], ['fr']);
+        t.shell.unmount(host);
+        async.flushMicrotasks();
+        locales = const [Locale('it')];
+        final second = boot(t, async);
+        expect(second.sentOfType('start').single['preferredLanguages'], ['it']);
+      });
+    });
   });
 
   group('reading the saved string', () {

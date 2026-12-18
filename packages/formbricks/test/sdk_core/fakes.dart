@@ -87,6 +87,7 @@ class TestShell {
   TestShell({
     http.Client? client,
     List<(String, Map<String, Object?>)> Function()? onReady,
+    List<Locale> locales = const [],
   }) : this.from(
          SdkCoreShell(
            loader: const FixedLoader(
@@ -101,6 +102,7 @@ class TestShell {
            httpClient:
                client ?? MockClient((_) async => http.Response('nothing', 404)),
            onReady: onReady,
+           preferredLocales: () => locales,
          ),
        );
 

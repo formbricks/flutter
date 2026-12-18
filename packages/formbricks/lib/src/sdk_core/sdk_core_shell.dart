@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:ui' show Locale, PlatformDispatcher;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -92,6 +93,20 @@ class _Call {
   }
 }
 
+/// [locales] as BCP-47 tags in the same order, without undefined languages
+/// or repeats (compared ignoring case; the first one stays as it was). SDK
+/// Core opens a survey in the first one it has, when the survey asks for the
+/// respondent's language.
+List<String> preferredLanguageTags(List<Locale> locales) {
+  final seen = <String>{};
+  return [
+    for (final locale in locales)
+      if (locale.toLanguageTag() case final tag
+          when tag.isNotEmpty && tag != 'und' && seen.add(tag.toLowerCase()))
+        tag,
+  ];
+}
+
 /// The Flutter shell around SDK Core (spec sections 3, 5 and 7). SDK Core
 /// runs in an engine that the mounted `Formbricks` widget hosts, and the shell
 /// does only what SDK Core asks: save a string, hold one in memory, make an
@@ -126,7 +141,10 @@ class SdkCoreShell {
     this.onReady,
     this.timeout = const Duration(seconds: 10),
     this.pageLoadTimeout = const Duration(seconds: 30),
-  }) : storage = storage ?? SdkCoreStorage();
+    List<Locale> Function()? preferredLocales,
+  }) : storage = storage ?? SdkCoreStorage(),
+       preferredLocales =
+           preferredLocales ?? (() => PlatformDispatcher.instance.locales);
 
   /// Picks the copy to run, and hears how it went.
   final SdkCoreLoading loader;
@@ -149,6 +167,9 @@ class SdkCoreShell {
 
   /// How long the engine gets to come up before the code runs.
   final Duration pageLoadTimeout;
+
+  /// The device's languages, most preferred first; read on each `start`.
+  final List<Locale> Function() preferredLocales;
 
   /// The engine the hosting widget mounts, while one runs.
   final ValueNotifier<SdkCoreEngine?> engine = ValueNotifier(null);
@@ -460,6 +481,7 @@ class SdkCoreShell {
     // Pinned by the monorepo fixture `shell-starts/flutter-1.4.0.json`: SDK
     // Core never sends a message a shell didn't list in `features`.
     final debug = Logger.level == LogLevel.debug;
+    final languages = preferredLanguageTags(preferredLocales());
     return {
       'type': 'start',
       'protocol': sdkCoreProtocol,
@@ -468,6 +490,7 @@ class SdkCoreShell {
       'sdkVersion': sdkVersion,
       'saved': saved,
       'memory': ?_memory,
+      if (languages.isNotEmpty) 'preferredLanguages': languages,
       'logLevel': debug ? 'debug' : 'error',
       'debug': debug,
     };
