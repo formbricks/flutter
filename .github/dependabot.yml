@@ -31,6 +31,11 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+    # Pinned on purpose (build.gradle.kts forces 2.2.0): 2.3.0+ sets FLAG_RETRIEVE_INTERACTIVE_WINDOWS,
+    # after which UiAutomator sees the survey WebView with no children and the Patrol golden journey
+    # cannot find its content (leancodepl/patrol#3178). Drop this once that is fixed.
+    ignore:
+      - dependency-name: "androidx.test.uiautomator:uiautomator"
 
   - package-ecosystem: "github-actions"
     directory: "/"
