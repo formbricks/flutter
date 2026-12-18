@@ -33,7 +33,8 @@ updates:
       default-days: 7
     # Pinned on purpose (build.gradle.kts forces 2.2.0): 2.3.0+ sets FLAG_RETRIEVE_INTERACTIVE_WINDOWS,
     # after which UiAutomator sees the survey WebView with no children and the Patrol golden journey
-    # cannot find its content (leancodepl/patrol#3178). Drop this once that is fixed.
+    # cannot find its content (leancodepl/patrol#3178). Drop this once that is fixed. The ignore also stops
+    # security-update PRs for it; alerts still arrive through the dependency submission above.
     ignore:
       - dependency-name: "androidx.test.uiautomator:uiautomator"
 
