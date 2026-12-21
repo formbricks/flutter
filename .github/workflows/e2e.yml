@@ -1,7 +1,7 @@
 name: E2E
 
 # The SDK golden journey against a published Formbricks image, with Patrol on apps/playground.
-# ci.yml calls it on every PR (fork PRs skip it: no secrets) with the latest release; run it by hand
+# ci.yml calls it on every PR (fork and Dependabot PRs skip it: no secrets) with the latest release; run it by hand
 # with `server_version` (for example 6.3.0-rc.1) as the pre-release QA.
 #
 # - `android`: one Linux job boots and seeds the server (e2e/server), then runs the journey on an

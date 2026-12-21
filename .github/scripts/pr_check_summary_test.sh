@@ -67,6 +67,15 @@ expect_status "the Dependabot flag only counts on pull_request" 1
 run "$skipped_secrets" push false true
 expect_status "the Dependabot flag does not allow a skip on push" 1
 
+run "$skipped_review" pull_request false true
+expect_status "dependency-review may not skip on a Dependabot PR" 1
+
+run "$skipped_secrets" pull_request true true
+expect_status "sonarqube and e2e-tests may skip on a fork PR that is also a Dependabot run" 0
+
+run "$skipped_secrets" pull_request false True
+expect_status "only a literal true counts as the Dependabot flag" 1
+
 run '{"lint":{"result":"skipped"},"sonarqube":{"result":"skipped"}}' pull_request false true
 expect_status "any other skip fails on a Dependabot PR" 1
 
