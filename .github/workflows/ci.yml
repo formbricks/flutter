@@ -247,9 +247,10 @@ jobs:
   sonarqube:
     name: sonarqube
     needs: unit-tests
-    # SONAR_TOKEN isn't available to fork PRs. PR Check Summary allows this
-    # skip under the same condition.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # SONAR_TOKEN isn't available to fork PRs, and Dependabot runs only see
+    # Dependabot secrets, where it isn't stored. PR Check Summary allows this
+    # skip under the same conditions.
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -365,9 +366,10 @@ jobs:
 
   e2e-tests:
     name: e2e-tests
-    # ENTERPRISE_LICENSE_KEY isn't available to fork PRs. PR Check Summary
-    # allows this skip under the same condition.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # ENTERPRISE_LICENSE_KEY isn't available to fork PRs, and Dependabot runs
+    # only see Dependabot secrets, where it isn't stored. PR Check Summary
+    # allows this skip under the same conditions.
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
     # A called workflow can't exceed these; its iOS jobs poll the run's artifacts.
     permissions:
       contents: read
@@ -412,4 +414,5 @@ jobs:
           NEEDS_JSON: ${{ toJSON(needs) }}
           EVENT_NAME: ${{ github.event_name }}
           IS_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          IS_DEPENDABOT_PR: ${{ github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' }}
         run: .github/scripts/pr_check_summary.sh

@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # Decides the "PR Check Summary" result, the only required check. Every job
 # must succeed, except these skips:
-#   - sonarqube and e2e-tests on a PR from a fork, which gets no secrets;
+#   - sonarqube and e2e-tests on a PR from a fork, which gets no secrets, and on
+#     a Dependabot PR, which only sees Dependabot secrets (not the ones these
+#     two jobs need);
 #   - dependency-review on a push to main, where there is nothing to compare.
 #
 # Inputs (environment):
 #   NEEDS_JSON   toJSON(needs) of the summary job.
 #   EVENT_NAME   github.event_name.
 #   IS_FORK_PR   "true" for a PR whose head lives in another repository.
+#   IS_DEPENDABOT_PR
+#                "true" for a PR run triggered by dependabot[bot].
 #
 # Exits 0 only if every job succeeded or was an allowed skip. Writes a table of
 # results to $GITHUB_STEP_SUMMARY when it is set.
@@ -15,7 +19,7 @@
 set -euo pipefail
 
 allowed=" "
-if [ "${EVENT_NAME:-}" = "pull_request" ] && [ "${IS_FORK_PR:-}" = "true" ]; then
+if [ "${EVENT_NAME:-}" = "pull_request" ] && { [ "${IS_FORK_PR:-}" = "true" ] || [ "${IS_DEPENDABOT_PR:-}" = "true" ]; }; then
   allowed+="sonarqube e2e-tests "
 fi
 if [ "${EVENT_NAME:-}" = "push" ]; then

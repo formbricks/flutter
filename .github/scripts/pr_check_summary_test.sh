@@ -8,10 +8,11 @@ failures=0
 summary_file=$(mktemp)
 trap 'rm -f "$summary_file"' EXIT
 
-# run <needs-json> <event-name> <is-fork-pr>: sets $status, $output and $summary.
+# run <needs-json> <event-name> <is-fork-pr> [<is-dependabot-pr>]: sets $status,
+# $output and $summary.
 run() {
   : >"$summary_file"
-  output=$(NEEDS_JSON="$1" EVENT_NAME="$2" IS_FORK_PR="$3" GITHUB_STEP_SUMMARY="$summary_file" bash "$script" 2>&1)
+  output=$(NEEDS_JSON="$1" EVENT_NAME="$2" IS_FORK_PR="$3" IS_DEPENDABOT_PR="${4:-false}" GITHUB_STEP_SUMMARY="$summary_file" bash "$script" 2>&1)
   status=$?
   summary=$(cat "$summary_file")
 }
@@ -50,12 +51,27 @@ expect_status "a failed job fails" 1
 run '{"lint":{"result":"cancelled"}}' push false
 expect_status "a cancelled job fails" 1
 
-# sonarqube and e2e-tests need secrets, which only fork PRs lack.
+# sonarqube and e2e-tests need secrets, which fork PRs and Dependabot runs lack.
 run "$skipped_secrets" pull_request true
 expect_status "sonarqube and e2e-tests may skip on a fork PR" 0
 
 run "$skipped_secrets" pull_request false
-expect_status "sonarqube and e2e-tests may not skip on a same-repo PR (Dependabot included)" 1
+expect_status "sonarqube and e2e-tests may not skip on a same-repo PR" 1
+
+run "$skipped_secrets" pull_request false true
+expect_status "sonarqube and e2e-tests may skip on a Dependabot PR" 0
+
+run "$skipped_secrets" merge_group false true
+expect_status "the Dependabot flag only counts on pull_request" 1
+
+run "$skipped_secrets" push false true
+expect_status "the Dependabot flag does not allow a skip on push" 1
+
+run '{"lint":{"result":"skipped"},"sonarqube":{"result":"skipped"}}' pull_request false true
+expect_status "any other skip fails on a Dependabot PR" 1
+
+run '{"lint":{"result":"success"},"e2e-tests":{"result":"failure"}}' pull_request false true
+expect_status "a failed e2e-tests still fails on a Dependabot PR" 1
 
 run "$skipped_secrets" merge_group false
 expect_status "sonarqube and e2e-tests may not skip in the merge queue" 1
