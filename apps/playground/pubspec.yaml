@@ -51,7 +51,7 @@ dev_dependencies:
   # The journey answers the survey through the SDK's WebView (its DOM).
   webview_flutter: ^4.14.1
   # patrol_test/sdk_core_test.dart gives the shell a real HTTP client.
-  http: ^1.2.0
+  http: ^1.7.0
 
   # The "flutter_lints" package below contains a set of recommended lints to
   # encourage good coding practices. The lint set provided by the package is
