@@ -18,7 +18,7 @@ workspace:
   - apps/playground
 
 dev_dependencies:
-  melos: ^8.10.1
+  melos: ^8.11.1
 
 # Melos 8 builds on Dart's native pub workspaces (the `workspace:` key above).
 # It adds cross-package scripting: run analyze / test / format across every
