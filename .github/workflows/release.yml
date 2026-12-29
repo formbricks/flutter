@@ -185,7 +185,7 @@ jobs:
       # Creates the OIDC token `pub publish` uses.
       - name: Set up Dart for pub.dev OIDC
         if: steps.registry.outputs.status == 'missing'
-        uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
 
       - name: Set up Flutter
         if: steps.registry.outputs.status == 'missing'
